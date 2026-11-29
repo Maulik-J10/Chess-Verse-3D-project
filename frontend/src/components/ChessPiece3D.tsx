@@ -1,7 +1,13 @@
-import React, { useRef, useMemo, useState, useEffect } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
+import React, { useRef, useMemo, useEffect, useLayoutEffect, useCallback, useState } from 'react';
+import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PieceColor, PieceType } from '../chess/types';
+import {
+  getCachedPieceAtlasTexture,
+  getPieceSpriteGeometry,
+  loadPieceAtlasTexture,
+  preloadPieceAtlases,
+} from '../chess/pieceSpriteAtlas';
 import { useGameStore } from '../store/gameStore';
 import { mergeTransformedParts, NO_RAYCAST } from '../utils/geometryUtils';
 import { detectDeviceCapabilities } from '../utils/deviceTier';
@@ -11,7 +17,7 @@ import { detectDeviceCapabilities } from '../utils/deviceTier';
 // Preserves 100% of the sculpted Staunton reliefs (Queen helical spiral stem & spires,
 // King chiseled facets & cross finial, Bishop teardrop & spiral groove, Knight comb
 // mane & snout, Rook masonry bricks & battlements, Pawn collar studs & skirt notches)
-// while reducing 808 separate meshes down to ~94 merged static meshes!
+// while keeping pieces static, upright, and grounded on the board.
 // ==================================================================================
 
 // Seeded deterministic PRNG for fast, repeatable wood fibers without runtime variance
@@ -103,18 +109,17 @@ const createWoodDiffuseMap = (isWhite: boolean, res: number): THREE.CanvasTextur
     ctx.fillStyle = 'rgba(92, 50, 17, 0.22)';
     ctx.fill(porePath);
   } else {
-    // Balanced dark charcoal wood (-2 shades darker from #464646): #343434 primary, #434343 secondary tones, #525252 raised grain, #232323 shadows
+    // Balanced dark charcoal wood: #343434 primary, #434343 secondary tones, #525252 raised grain, #232323 shadows
     const bgGrad = ctx.createLinearGradient(0, 0, 1024, 0);
     bgGrad.addColorStop(0.0, '#343434');
     bgGrad.addColorStop(0.24, '#393939');
-    bgGrad.addColorStop(0.50, '#2F2F2F');
+    bgGrad.addColorStop(0.5, '#2F2F2F');
     bgGrad.addColorStop(0.76, '#373737');
     bgGrad.addColorStop(1.0, '#343434');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, 1024, 1024);
 
     // Organic vertical secondary wood tone bands (#434343) & deep shadow streaks (#232323)
-    // Seamless wrap across u=0 / u=1024 so turned Lathe pieces show zero vertical seam
     for (let b = 0; b < 18; b++) {
       const x = rand() * 1024;
       const bw = 10 + rand() * 26;
@@ -122,8 +127,8 @@ const createWoodDiffuseMap = (isWhite: boolean, res: number): THREE.CanvasTextur
       const dx2 = (rand() - 0.5) * 32;
       const isSecondary = rand() > 0.36;
       ctx.strokeStyle = isSecondary
-        ? `rgba(67, 67, 67, ${(0.58 + rand() * 0.32).toFixed(2)})` // #434343 secondary wood tones
-        : `rgba(35, 35, 35, ${(0.65 + rand() * 0.30).toFixed(2)})`; // #232323 deeper shadow grain
+        ? `rgba(67, 67, 67, ${(0.58 + rand() * 0.32).toFixed(2)})`
+        : `rgba(35, 35, 35, ${(0.65 + rand() * 0.3).toFixed(2)})`;
       ctx.lineWidth = bw;
       ctx.beginPath();
       for (const wrapOffset of [0, -1024, 1024]) {
@@ -135,7 +140,7 @@ const createWoodDiffuseMap = (isWhite: boolean, res: number): THREE.CanvasTextur
       ctx.stroke();
     }
 
-    // Irregular tapered vertical wood grain fibers (#525252 raised grain, #434343 midtone, #232323 crevices)
+    // Irregular tapered vertical wood grain fibers
     const deepShadowFibers = new Path2D();
     const secondaryFibers = new Path2D();
     const raisedHighlightFibers = new Path2D();
@@ -155,15 +160,15 @@ const createWoodDiffuseMap = (isWhite: boolean, res: number): THREE.CanvasTextur
     }
 
     ctx.lineCap = 'butt';
-    ctx.strokeStyle = 'rgba(67, 67, 67, 0.85)'; // #434343
+    ctx.strokeStyle = 'rgba(67, 67, 67, 0.85)';
     ctx.lineWidth = 2.6;
     ctx.stroke(secondaryFibers);
 
-    ctx.strokeStyle = 'rgba(35, 35, 35, 0.90)'; // #232323 deep grain shadows
+    ctx.strokeStyle = 'rgba(35, 35, 35, 0.90)';
     ctx.lineWidth = 2.2;
     ctx.stroke(deepShadowFibers);
 
-    ctx.strokeStyle = 'rgba(82, 82, 82, 0.84)'; // #525252 subtle raised grain highlights
+    ctx.strokeStyle = 'rgba(82, 82, 82, 0.84)';
     ctx.lineWidth = 2.1;
     ctx.stroke(raisedHighlightFibers);
 
@@ -191,7 +196,7 @@ const createWoodDiffuseMap = (isWhite: boolean, res: number): THREE.CanvasTextur
     ctx.lineWidth = 1.4;
     ctx.stroke(cathedralHi);
 
-    // Open charcoal wood pores (#232323) & subtle raised grain flecks (#525252)
+    // Open charcoal wood pores & subtle raised grain flecks
     const poreShadowPath = new Path2D();
     const poreHiPath = new Path2D();
     for (let p = 0; p < 240; p++) {
@@ -287,11 +292,11 @@ const createWoodRoughnessMap = (): THREE.CanvasTexture | null => {
     targetPath.moveTo(x, 0);
     targetPath.bezierCurveTo(x + dx1, 170, x + dx2, 340, x, 512);
   }
-  ctx.strokeStyle = 'rgba(175, 175, 175, 0.35)'; // Pores slightly more matte
+  ctx.strokeStyle = 'rgba(175, 175, 175, 0.35)';
   ctx.lineWidth = 1.6;
   ctx.stroke(roughPath);
 
-  ctx.strokeStyle = 'rgba(92, 92, 92, 0.28)'; // Polished fibers slightly more satin
+  ctx.strokeStyle = 'rgba(92, 92, 92, 0.28)';
   ctx.lineWidth = 1.6;
   ctx.stroke(satinPath);
 
@@ -360,8 +365,6 @@ const createBlackWoodRoughnessMap = (): THREE.CanvasTexture | null => {
   ctx.scale(0.5, 0.5);
   const rand = createWoodPRNG(454);
 
-  // Premium matte baseline (#c0c0c0 -> ~0.75 * 0.94 = ~0.70 effective roughness)
-  // with matte open pores (#eaeaea -> ~0.86) and subtle satin grain ridges (#969696 -> ~0.55)
   ctx.fillStyle = '#c0c0c0';
   ctx.fillRect(0, 0, 512, 512);
 
@@ -456,6 +459,7 @@ function getPieceMaterials(): PieceMaterials | null {
     color: '#d4af37',
     transparent: true,
     opacity: 0.88,
+    depthWrite: false,
   });
 
   cachedPieceMaterials = {
@@ -477,7 +481,11 @@ function getPieceMaterials(): PieceMaterials | null {
   return cachedPieceMaterials;
 }
 
-function getPieceWoodMaterial(mats: PieceMaterials, color: PieceColor, quality: string): THREE.MeshStandardMaterial {
+function getPieceWoodMaterial(
+  mats: PieceMaterials,
+  color: PieceColor,
+  quality: string
+): THREE.MeshStandardMaterial {
   if (quality === 'low') {
     return color === 'w' ? mats.whiteFast : mats.blackFast;
   }
@@ -749,7 +757,11 @@ function createFastPieceRaycast(height: number): THREE.Object3D['raycast'] {
     new THREE.Vector3(-0.42, 0, -0.42),
     new THREE.Vector3(0.42, height, 0.42)
   );
-  return function fastPieceRaycast(this: THREE.Object3D, raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) {
+  return function fastPieceRaycast(
+    this: THREE.Object3D,
+    raycaster: THREE.Raycaster,
+    intersects: THREE.Intersection[]
+  ) {
     _hitMatrix.copy(this.matrixWorld).invert();
     _hitRay.copy(raycaster.ray).applyMatrix4(_hitMatrix);
     if (!_hitRay.intersectBox(box, _hitPoint)) return;
@@ -765,13 +777,55 @@ function createFastPieceRaycast(height: number): THREE.Object3D['raycast'] {
 }
 
 const PIECE_RAYCAST: Record<PieceType, THREE.Object3D['raycast']> = {
-  p: createFastPieceRaycast(1.22),
-  r: createFastPieceRaycast(1.42),
-  n: createFastPieceRaycast(1.38),
-  b: createFastPieceRaycast(1.78),
-  q: createFastPieceRaycast(1.62),
-  k: createFastPieceRaycast(2.25),
+  p: createFastPieceRaycast(1.42),
+  r: createFastPieceRaycast(1.64),
+  n: createFastPieceRaycast(1.80),
+  b: createFastPieceRaycast(1.98),
+  q: createFastPieceRaycast(2.24),
+  k: createFastPieceRaycast(2.58),
 };
+
+// Shared sprite materials per color (only 2 materials across all 32 pieces, sharing the cached atlas textures)
+const cachedSpriteMats: Partial<Record<PieceColor, THREE.MeshBasicMaterial>> = {};
+
+function getSharedSpriteMaterial(color: PieceColor): THREE.MeshBasicMaterial | null {
+  if (typeof document === 'undefined') return null;
+  const existing = cachedSpriteMats[color];
+  if (existing) return existing;
+
+  const tex = getCachedPieceAtlasTexture(color);
+  if (!tex) return null;
+
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    color: '#ffffff',
+    transparent: true,
+    alphaTest: 0.08,
+    depthWrite: true,
+    side: THREE.FrontSide,
+  });
+  cachedSpriteMats[color] = mat;
+  return mat;
+}
+
+// Per-type billboard placement calibrated so each reference sprite cleanly covers the 3D front face
+// without clipping into the sculpted wood relief or showing a double head from normal play angles.
+interface SpritePlacement {
+  scale: number;
+  zOffset: number;
+  tiltX: number;
+}
+
+const PIECE_SPRITE_PLACEMENT: Record<PieceType, SpritePlacement> = {
+  p: { scale: 1.15, zOffset: 0.40, tiltX: -0.10 },
+  r: { scale: 1.18, zOffset: 0.45, tiltX: 0.0 },
+  n: { scale: 1.12, zOffset: 0.445, tiltX: -0.03 },
+  b: { scale: 1.14, zOffset: 0.44, tiltX: -0.09 },
+  q: { scale: 1.10, zOffset: 0.46, tiltX: -0.04 },
+  k: { scale: 1.11, zOffset: 0.475, tiltX: -0.04 },
+};
+
+const _camLocalPos = new THREE.Vector3();
 
 function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
   if (typeof document === 'undefined') return null;
@@ -793,18 +847,18 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
   const pawnStud = new THREE.SphereGeometry(0.026, 6, 5);
   const pawnSkirtNotch = new THREE.BoxGeometry(0.032, 0.075, 0.025);
 
-  const pawnWoodParts = [{ geo: pawnLathe }];
+  const pawnWoodParts: Parameters<typeof mergeTransformedParts>[0] = [{ geo: pawnLathe }];
   for (let sIdx = 0; sIdx < 10; sIdx++) {
     const a = (sIdx * Math.PI * 2) / 10;
-    pawnWoodParts.push({ geo: pawnStud, pos: [Math.sin(a) * 0.228, 0.795, Math.cos(a) * 0.228] } as never);
+    pawnWoodParts.push({ geo: pawnStud, pos: [Math.sin(a) * 0.228, 0.795, Math.cos(a) * 0.228] });
   }
-  const pawnGrooveParts = [];
+  const pawnGrooveParts: Parameters<typeof mergeTransformedParts>[0] = [];
   for (let pIdx = 0; pIdx < 8; pIdx++) {
     const a = (pIdx * Math.PI * 2) / 8;
     pawnGrooveParts.push({
       geo: pawnSkirtNotch,
-      pos: [Math.sin(a) * 0.342, 0.115, Math.cos(a) * 0.342] as [number, number, number],
-      rot: [0, -a, 0] as [number, number, number],
+      pos: [Math.sin(a) * 0.342, 0.115, Math.cos(a) * 0.342],
+      rot: [0, -a, 0],
     });
   }
   const pawnWood = mergeTransformedParts(pawnWoodParts);
@@ -831,7 +885,6 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
     const mx = Math.sin(angle) * 0.315;
     const mz = Math.cos(angle) * 0.315;
     rookWoodParts.push({ geo: rookBattleBox, pos: [mx, 1.28, mz], rot: [0, -angle, 0] });
-    // Embrasure groove offset along rotated forward vector (+Z rotated by -angle around Y)
     rookGrooveParts.push({
       geo: rookEmbrasureGroove,
       pos: [mx + Math.sin(-angle) * 0.122, 1.28, mz + Math.cos(-angle) * 0.122],
@@ -929,7 +982,6 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
     const maneShadow = new THREE.BoxGeometry(scaleW + 0.006, 0.014, 0.195);
 
     knightWoodParts.push({ geo: maneBox, pos: [0, my, mz], rot: [rx, 0, 0] });
-    // Apply exact rotated local offset [0, -0.048, 0] around X by rx
     knightGrooveParts.push({
       geo: maneShadow,
       pos: [0, my - 0.048 * Math.cos(rx), mz - 0.048 * Math.sin(rx)],
@@ -981,7 +1033,9 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
   const queenCrown = new THREE.LatheGeometry(createQueenCrownProfile(), latheSegs);
   queenCrown.computeVertexNormals();
   const queenSpindle = new THREE.CylinderGeometry(0.05, 0.05, 0.76, 10);
-  const queenRibbons = [0, 1, 2, 3].map((i) => createQueenHelicalRibbon(i, 4, isCompactGeo ? 14 : 16, 6));
+  const queenRibbons = [0, 1, 2, 3].map((i) =>
+    createQueenHelicalRibbon(i, 4, isCompactGeo ? 14 : 16, 6)
+  );
   const queenSpire = new THREE.ConeGeometry(0.048, 0.22, 4);
   const queenPearl = new THREE.SphereGeometry(0.088, 10, 8);
 
@@ -1041,7 +1095,6 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
 
     kingWoodParts.push({ geo: kingVerticalRib, pos: [cx, 0.82, cz], rot: [0, rotY, 0] });
 
-    // Chamfer cut rotated inside facet frame
     const cosY = Math.cos(rotY);
     const sinY = Math.sin(rotY);
     kingWoodParts.push({
@@ -1086,13 +1139,13 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
   kingCrossCapTop.dispose();
   kingCrossCapSide.dispose();
 
-  // Translate felt pads slightly upward so positioned at [0, 0.005, 0] directly
+  // Translate felt pads slightly upward so base sits cleanly at y=0
   pawnFelt.translate(0, 0.005, 0);
   majorFelt.translate(0, 0.005, 0);
   queenFelt.translate(0, 0.005, 0);
   kingFelt.translate(0, 0.005, 0);
 
-  cachedSelectionRingGeo = new THREE.RingGeometry(0.42, 0.48, 20);
+  cachedSelectionRingGeo = new THREE.RingGeometry(0.42, 0.48, 24);
 
   cachedMergedGeos = {
     p: { wood: pawnWood, groove: pawnGroove, felt: pawnFelt },
@@ -1107,181 +1160,335 @@ function getPieceMergedGeos(): Record<PieceType, MergedPieceGeos> | null {
 }
 
 // ==================================================================================
-// COORDINATE HELPERS
+// COORDINATE & INPUT HELPERS
 // ==================================================================================
 function squareToCoords(square: string): [number, number] {
   if (!square || square.length < 2) return [0, 0];
-  const file = square.charCodeAt(0) - 97; // 'a'
+  const file = square.charCodeAt(0) - 97;
   const rank = parseInt(square[1], 10) - 1;
   return [file - 3.5, 3.5 - rank];
 }
 
-interface ChessPiece3DProps {
+function isPinchGuarded(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.__lastPinchEndTime) &&
+    performance.now() - (window.__lastPinchEndTime ?? 0) < 350
+  );
+}
+
+const BASE_REST_Y = 0.015;
+
+export interface ChessPiece3DProps {
   id: string;
   type: PieceType;
   color: PieceColor;
   square: string;
+  isCaptured?: boolean;
+  onCaptureComplete?: () => void;
 }
 
-export const ChessPiece3D: React.FC<ChessPiece3DProps> = React.memo(({ type, color, square }) => {
-  const meshRef = useRef<THREE.Group>(null);
-  const [hovered, setHovered] = useState(false);
-  const invalidate = useThree((s) => s.invalidate);
+export const ChessPiece3D: React.FC<ChessPiece3DProps> = React.memo(
+  ({ type, color, square, isCaptured = false, onCaptureComplete }) => {
+    const groupRef = useRef<THREE.Group>(null);
+    const billboardRef = useRef<THREE.Group>(null);
+    const clickStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+    const captureAnimRef = useRef({
+      progress: 0,
+      finished: false,
+    });
 
-  const isSelected = useGameStore((s) => s.selectedSquare === square);
-  const selectSquare = useGameStore((s) => s.selectSquare);
-  const graphicsQuality = useGameStore((s) => s.graphicsQuality);
-  const isMobile = useGameStore((s) => s.isMobile);
+    const invalidate = useThree((s) => s.invalidate);
+    const camera = useThree((s) => s.camera);
 
-  const mats = getPieceMaterials();
-  const geos = getPieceMergedGeos();
+    const isSelected = useGameStore((s) => !isCaptured && s.selectedSquare === square);
+    const selectSquare = useGameStore((s) => s.selectSquare);
+    const graphicsQuality = useGameStore((s) => s.graphicsQuality);
+    const isMobile = useGameStore((s) => s.isMobile);
 
-  const [targetX, targetZ] = useMemo(() => squareToCoords(square), [square]);
+    const [atlasLoaded, setAtlasLoaded] = useState<boolean>(
+      () => getCachedPieceAtlasTexture(color) !== null
+    );
 
-  // Reset hover if device type shifts to mobile
-  useEffect(() => {
-    if (isMobile && hovered) setHovered(false);
-  }, [isMobile, hovered]);
+    useEffect(() => {
+      let active = true;
+      preloadPieceAtlases().catch(() => {});
+      if (getCachedPieceAtlasTexture(color)) {
+        setAtlasLoaded(true);
+        return;
+      }
+      loadPieceAtlasTexture(color)
+        .then(() => {
+          if (active) {
+            setAtlasLoaded(true);
+            invalidate();
+          }
+        })
+        .catch(() => {
+          // Keep solid 3D wood piece visible if sprite atlas fails to load
+        });
+      return () => {
+        active = false;
+      };
+    }, [color, invalidate]);
 
-  // Wake demand renderer cleanly when piece state, location, selection, hover, or quality changes
-  useEffect(() => {
-    invalidate();
-  }, [invalidate, targetX, targetZ, isSelected, hovered, graphicsQuality]);
+    const mats = getPieceMaterials();
+    const geos = getPieceMergedGeos();
+    const spriteGeo = useMemo(() => getPieceSpriteGeometry(color, type), [color, type]);
+    const spritePlacement = PIECE_SPRITE_PLACEMENT[type];
 
-  // Early-exit animation damping + automatic demand-loop wakeups until piece settles
-  useFrame((_, delta) => {
-    const grp = meshRef.current;
-    if (!grp) return;
+    const [targetX, targetZ] = useMemo(() => squareToCoords(square), [square]);
+    // Freeze initial JSX position so R3F updates don't snap position before useFrame damps moves
+    const initialPosition = useMemo<[number, number, number]>(() => [targetX, BASE_REST_Y, targetZ], []);
 
-    const targetY = isSelected ? 0.35 : hovered ? 0.12 : 0.02;
-    const dx = Math.abs(grp.position.x - targetX);
-    const dz = Math.abs(grp.position.z - targetZ);
-    const dy = Math.abs(grp.position.y - targetY);
-    let animating = false;
+    const sharedWoodMat = mats ? getPieceWoodMaterial(mats, color, graphicsQuality) : null;
+    const sharedSpriteMat = atlasLoaded ? getSharedSpriteMaterial(color) : null;
 
-    if (dx > 0.0008) {
-      grp.position.x = THREE.MathUtils.damp(grp.position.x, targetX, 14, delta);
-      animating = true;
-    } else if (dx > 0) {
-      grp.position.x = targetX;
-      animating = true;
-    }
+    // Captured pieces clone the shared materials so opacity fades independently without affecting active pieces
+    const captureMats = useMemo(() => {
+      if (!isCaptured || !mats || !sharedWoodMat) return null;
+      const wood = sharedWoodMat.clone();
+      wood.transparent = true;
+      wood.opacity = 1;
+      const groove = mats.shadowGroove.clone();
+      groove.transparent = true;
+      groove.opacity = 1;
+      const felt = mats.emeraldFelt.clone();
+      felt.transparent = true;
+      felt.opacity = 1;
+      const baseSprite = getSharedSpriteMaterial(color);
+      const sprite = baseSprite ? baseSprite.clone() : null;
+      if (sprite) {
+        sprite.transparent = true;
+        sprite.depthWrite = false;
+        sprite.opacity = 1;
+      }
+      return { wood, groove, felt, sprite };
+    }, [isCaptured, mats, sharedWoodMat, color]);
 
-    if (dz > 0.0008) {
-      grp.position.z = THREE.MathUtils.damp(grp.position.z, targetZ, 14, delta);
-      animating = true;
-    } else if (dz > 0) {
-      grp.position.z = targetZ;
-      animating = true;
-    }
+    useEffect(() => {
+      if (!captureMats) return;
+      return () => {
+        captureMats.wood.dispose();
+        captureMats.groove.dispose();
+        captureMats.felt.dispose();
+        captureMats.sprite?.dispose();
+      };
+    }, [captureMats]);
 
-    if (dy > 0.0008) {
-      grp.position.y = THREE.MathUtils.damp(grp.position.y, targetY, 12, delta);
-      animating = true;
-    } else if (dy > 0) {
-      grp.position.y = targetY;
-      animating = true;
-    }
+    const orientBillboardToCamera = useCallback(
+      (cam: THREE.Camera): boolean => {
+        const grp = groupRef.current;
+        const billboard = billboardRef.current;
+        if (!grp || !billboard) return false;
 
-    if (type === 'n') {
-      const targetRot = color === 'w' ? 0 : Math.PI;
-      const dr = Math.abs(grp.rotation.y - targetRot);
-      if (dr > 0.001) {
-        grp.rotation.y = THREE.MathUtils.damp(grp.rotation.y, targetRot, 10, delta);
+        grp.updateMatrixWorld();
+        _camLocalPos.copy(cam.position);
+        grp.worldToLocal(_camLocalPos);
+        const targetYaw = Math.atan2(_camLocalPos.x, _camLocalPos.z);
+        if (Math.abs(billboard.rotation.y - targetYaw) > 0.0005) {
+          billboard.rotation.y = targetYaw;
+          return true;
+        }
+        return false;
+      },
+      []
+    );
+
+    useLayoutEffect(() => {
+      orientBillboardToCamera(camera);
+    }, [camera, orientBillboardToCamera, atlasLoaded]);
+
+    // Wake demand renderer cleanly when piece location, selection, capture, or quality changes
+    useEffect(() => {
+      invalidate();
+    }, [invalidate, targetX, targetZ, isSelected, isCaptured, graphicsQuality, atlasLoaded]);
+
+    const handlePointerDown = useCallback(
+      (e: ThreeEvent<PointerEvent>) => {
+        if (isCaptured) return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (isPinchGuarded()) return;
+
+        // Stop propagation so ChessBoard3D's hit-plane does not double-select
+        e.stopPropagation();
+
+        clickStartRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          time: performance.now(),
+        };
+      },
+      [isCaptured]
+    );
+
+    const handlePointerUp = useCallback(
+      (e: ThreeEvent<PointerEvent>) => {
+        if (isCaptured) return;
+        e.stopPropagation();
+
+        const start = clickStartRef.current;
+        clickStartRef.current = null;
+        if (!start) return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (isPinchGuarded()) return;
+
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        const dt = performance.now() - start.time;
+        if (Math.hypot(dx, dy) < 12 && dt < 400) {
+          selectSquare(square);
+        }
+      },
+      [isCaptured, selectSquare, square]
+    );
+
+    // Fixed upright orientation, smooth damped XZ transitions, camera-facing sprite billboard, and opacity fade on capture
+    useFrame((state, delta) => {
+      const grp = groupRef.current;
+      if (!grp) return;
+
+      grp.position.y = BASE_REST_Y;
+      grp.rotation.set(0, type === 'n' && color === 'b' ? Math.PI : 0, 0);
+
+      const dt = Math.min(delta, 0.05);
+      let animating = false;
+
+      if (isCaptured) {
+        if (orientBillboardToCamera(state.camera)) {
+          animating = true;
+        }
+        const anim = captureAnimRef.current;
+        if (!anim.finished) {
+          anim.progress = Math.min(1, anim.progress + dt / 0.24);
+          const p = anim.progress;
+          const opacity = Math.max(0, 1 - p * p);
+
+          if (captureMats) {
+            captureMats.wood.opacity = opacity;
+            captureMats.groove.opacity = opacity;
+            captureMats.felt.opacity = opacity;
+            if (captureMats.sprite) {
+              captureMats.sprite.opacity = opacity;
+            }
+          }
+
+          if (p >= 1) {
+            anim.finished = true;
+            onCaptureComplete?.();
+          } else {
+            animating = true;
+          }
+        }
+        if (animating) invalidate();
+        return;
+      }
+
+      const dx = Math.abs(grp.position.x - targetX);
+      const dz = Math.abs(grp.position.z - targetZ);
+
+      if (dx > 0.0008) {
+        grp.position.x = THREE.MathUtils.damp(grp.position.x, targetX, 14, delta);
         animating = true;
-      } else if (dr > 0) {
-        grp.rotation.y = targetRot;
+      } else if (dx > 0) {
+        grp.position.x = targetX;
         animating = true;
       }
-    }
 
-    if (animating) {
-      invalidate();
-    }
-  });
+      if (dz > 0.0008) {
+        grp.position.z = THREE.MathUtils.damp(grp.position.z, targetZ, 14, delta);
+        animating = true;
+      } else if (dz > 0) {
+        grp.position.z = targetZ;
+        animating = true;
+      }
 
-  const pointerDownRef = useRef<{ x: number; y: number; time: number } | null>(null);
+      if (orientBillboardToCamera(state.camera)) {
+        animating = true;
+      }
 
-  if (!mats || !geos) return null;
+      if (animating) {
+        invalidate();
+      }
+    });
 
-  const pieceGeo = geos[type];
-  const woodMat = getPieceWoodMaterial(mats, color, graphicsQuality);
-  const castShadow = graphicsQuality !== 'low';
-  const receiveShadow = graphicsQuality !== 'low';
+    if (!mats || !geos || !sharedWoodMat) return null;
 
-  return (
-    <group
-      ref={meshRef}
-      position={[targetX, 0.02, targetZ]}
-      rotation={[0, type === 'n' && color === 'b' ? Math.PI : 0, 0]}
-    >
-      {/* Interactive Sculpted Wood Body with O(1) Box3 raycast proxy */}
-      <mesh
-        geometry={pieceGeo.wood}
-        material={woodMat}
-        castShadow={castShadow}
-        receiveShadow={receiveShadow}
-        raycast={PIECE_RAYCAST[type]}
-        onPointerDown={(e) => {
-          if (typeof window !== 'undefined' && window.__lastPinchEndTime && performance.now() - window.__lastPinchEndTime < 350) {
-            return;
-          }
-          pointerDownRef.current = { x: e.clientX, y: e.clientY, time: performance.now() };
-        }}
-        onPointerUp={(e) => {
-          const start = pointerDownRef.current;
-          pointerDownRef.current = null;
-          if (!start) return;
+    const pieceGeo = geos[type];
+    const woodMat = captureMats ? captureMats.wood : sharedWoodMat;
+    const grooveMat = captureMats ? captureMats.groove : mats.shadowGroove;
+    const feltMat = captureMats ? captureMats.felt : mats.emeraldFelt;
+    const spriteMat = captureMats ? captureMats.sprite : sharedSpriteMat;
+    const castShadow = graphicsQuality !== 'low' && !isCaptured;
+    const receiveShadow = graphicsQuality !== 'low' && !isCaptured;
 
-          if (typeof window !== 'undefined' && window.__lastPinchEndTime && performance.now() - window.__lastPinchEndTime < 350) {
-            return;
-          }
-
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
-          const dt = performance.now() - start.time;
-          if (Math.hypot(dx, dy) < 12 && dt < 400) {
-            e.stopPropagation();
-            selectSquare(square);
-          }
-        }}
-        onPointerOver={
-          isMobile
-            ? undefined
-            : (e) => {
-                e.stopPropagation();
-                setHovered(true);
-                document.body.style.cursor = 'pointer';
-              }
-        }
-        onPointerOut={
-          isMobile
-            ? undefined
-            : () => {
-                setHovered(false);
-                document.body.style.cursor = 'auto';
-              }
-        }
-      />
-
-      {/* Merged Carved Relief Shadow Grooves (No raycast, no shadow pass overhead) */}
-      {pieceGeo.groove && (
-        <mesh geometry={pieceGeo.groove} material={mats.shadowGroove} raycast={NO_RAYCAST} />
-      )}
-
-      {/* Tournament Emerald Baize Felt Base Pad (No raycast, no shadow pass overhead) */}
-      <mesh geometry={pieceGeo.felt} material={mats.emeraldFelt} raycast={NO_RAYCAST} />
-
-      {/* Selection Golden Aura Ring */}
-      {isSelected && cachedSelectionRingGeo && (
+    return (
+      <group
+        ref={groupRef}
+        position={initialPosition}
+        rotation={[0, type === 'n' && color === 'b' ? Math.PI : 0, 0]}
+      >
+        {/* Interactive Sculpted 3D Wood Body with O(1) Box3 raycast proxy */}
         <mesh
-          position={[0, 0.05, 0]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          geometry={cachedSelectionRingGeo}
-          material={mats.selectionRing}
-          raycast={NO_RAYCAST}
+          geometry={pieceGeo.wood}
+          material={woodMat}
+          castShadow={castShadow}
+          receiveShadow={receiveShadow}
+          raycast={isCaptured ? NO_RAYCAST : PIECE_RAYCAST[type]}
+          onPointerDown={isCaptured ? undefined : handlePointerDown}
+          onPointerUp={isCaptured ? undefined : handlePointerUp}
+          onPointerOver={
+            isMobile || isCaptured
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                  document.body.style.cursor = 'pointer';
+                }
+          }
+          onPointerOut={
+            isMobile || isCaptured
+              ? undefined
+              : () => {
+                  document.body.style.cursor = 'auto';
+                }
+          }
         />
-      )}
-    </group>
-  );
-});
+
+        {/* Merged Carved Relief Shadow Grooves */}
+        {pieceGeo.groove && (
+          <mesh geometry={pieceGeo.groove} material={grooveMat} raycast={NO_RAYCAST} />
+        )}
+
+        {/* Tournament Emerald Baize Felt Base Pad */}
+        <mesh geometry={pieceGeo.felt} material={feltMat} raycast={NO_RAYCAST} />
+
+        {/* Camera-Facing Reference Sprite Billboard mapped onto the piece's front face */}
+        {spriteMat && (
+          <group ref={billboardRef}>
+            <mesh
+              position={[0, 0, spritePlacement.zOffset]}
+              rotation={[spritePlacement.tiltX, 0, 0]}
+              scale={spritePlacement.scale}
+              geometry={spriteGeo}
+              material={spriteMat}
+              castShadow={false}
+              receiveShadow={false}
+              raycast={NO_RAYCAST}
+            />
+          </group>
+        )}
+
+        {/* Golden Selection Aura Ring */}
+        {isSelected && cachedSelectionRingGeo && (
+          <mesh
+            position={[0, 0.02, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            geometry={cachedSelectionRingGeo}
+            material={mats.selectionRing}
+            raycast={NO_RAYCAST}
+          />
+        )}
+      </group>
+    );
+  }
+);

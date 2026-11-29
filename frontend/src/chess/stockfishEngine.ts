@@ -68,19 +68,43 @@ const KING_TABLE = [
    20, 30, 10,  0,  0, 10, 30, 20,
 ];
 
+type SearchMode = 'move' | 'hint';
+
+interface SearchRequest {
+  fen: string;
+  depth: number;
+  movetime: number;
+  token: number;
+  mode: SearchMode;
+}
+
 export class StockfishEngineController {
   private worker: Worker | null = null;
   private isInitializing = false;
   private isWorkerReady = false;
   private workerFailed = false;
-  private pendingSearch: { fen: string; depth: number; movetime: number; token: number } | null = null;
+  private pendingSearch: SearchRequest | null = null;
   private activeSearchToken = 0;
+  private activeSearchMode: SearchMode | null = null;
+  private activeSearchFen: string | null = null;
+  private isWorkerSearching = false;
+  private discardCurrentWorkerSearch = false;
   private searchCounter = 0;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private hintFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   private onMoveCallback: ((move: { from: string; to: string; promotion?: string }) => void) | null = null;
   private onThinkingCallback: ((thinking: boolean) => void) | null = null;
+  private pendingHintResolve: ((move: { from: string; to: string; promotion?: string } | null) => void) | null = null;
   private currentDifficulty: AIDifficulty = 'maximum';
+
+  private resolvePendingHint(move: { from: string; to: string; promotion?: string } | null) {
+    if (this.pendingHintResolve) {
+      const resolve = this.pendingHintResolve;
+      this.pendingHintResolve = null;
+      resolve(move);
+    }
+  }
 
   /**
    * Lazily spawns Stockfish 19 WASM directly in a dedicated UCI Web Worker.
@@ -111,19 +135,53 @@ export class StockfishEngineController {
           if (this.pendingSearch && this.pendingSearch.token === this.searchCounter) {
             const req = this.pendingSearch;
             this.pendingSearch = null;
-            this.activeSearchToken = req.token;
-            this.dispatchWorkerSearch(req.fen, req.depth, req.movetime);
+            this.dispatchWorkerSearch(req.fen, req.depth, req.movetime, req.token, req.mode);
           } else {
             this.pendingSearch = null;
           }
         } else if (line.startsWith('bestmove')) {
           const parts = line.split(' ');
           const moveStr = parts[1];
-          const matchesCurrent = this.activeSearchToken === this.searchCounter;
-          if (this.onThinkingCallback) this.onThinkingCallback(false);
-          if (matchesCurrent && moveStr && moveStr !== '(none)') {
-            const parsed = this.parseUciMove(moveStr);
-            if (this.onMoveCallback) this.onMoveCallback(parsed);
+          const wasDiscarded = this.discardCurrentWorkerSearch;
+          const finishedToken = this.activeSearchToken;
+          const finishedMode = this.activeSearchMode;
+
+          this.isWorkerSearching = false;
+          this.discardCurrentWorkerSearch = false;
+          this.activeSearchMode = null;
+          this.activeSearchFen = null;
+
+          // If a newer search was queued while waiting for 'stop' -> 'bestmove', dispatch it now
+          if (this.pendingSearch) {
+            const next = this.pendingSearch;
+            this.pendingSearch = null;
+            if (next.token === this.searchCounter) {
+              if (finishedMode === 'move' && next.mode === 'hint' && this.onThinkingCallback) {
+                this.onThinkingCallback(false);
+              }
+              this.dispatchWorkerSearch(next.fen, next.depth, next.movetime, next.token, next.mode);
+              return;
+            }
+          }
+
+          if (wasDiscarded || finishedToken !== this.searchCounter) {
+            if (finishedMode === 'move' && this.onThinkingCallback) {
+              this.onThinkingCallback(false);
+            }
+            if (finishedMode === 'hint') {
+              this.resolvePendingHint(null);
+            }
+            return;
+          }
+
+          const parsed = moveStr && moveStr !== '(none)' ? this.parseUciMove(moveStr) : null;
+
+          if (finishedMode === 'hint') {
+            // Hint searches NEVER emit onMoveCallback or touch onThinkingCallback
+            this.resolvePendingHint(parsed);
+          } else {
+            if (this.onThinkingCallback) this.onThinkingCallback(false);
+            if (parsed && this.onMoveCallback) this.onMoveCallback(parsed);
           }
         }
       };
@@ -136,10 +194,27 @@ export class StockfishEngineController {
         this.isWorkerReady = false;
         this.workerFailed = true;
 
+        const activeMode = this.activeSearchMode;
+        const activeFen = this.activeSearchFen;
+        const activeToken = this.activeSearchToken;
+        this.isWorkerSearching = false;
+        this.discardCurrentWorkerSearch = false;
+        this.activeSearchMode = null;
+        this.activeSearchFen = null;
+
         if (this.pendingSearch) {
           const req = this.pendingSearch;
           this.pendingSearch = null;
-          this.runFallbackSearch(req.fen, req.depth, req.movetime);
+          if (req.mode === 'hint') {
+            this.runHintFallbackSearch(req.fen, req.token);
+          } else {
+            this.runFallbackSearch(req.fen, req.depth, req.movetime, req.token);
+          }
+        } else if (activeMode === 'hint' && activeFen && activeToken === this.searchCounter) {
+          this.runHintFallbackSearch(activeFen, activeToken);
+        } else {
+          if (activeMode === 'move' && this.onThinkingCallback) this.onThinkingCallback(false);
+          this.resolvePendingHint(null);
         }
       };
 
@@ -154,7 +229,7 @@ export class StockfishEngineController {
 
   public setDifficulty(diff: AIDifficulty) {
     this.currentDifficulty = diff;
-    if (this.worker && this.isWorkerReady) {
+    if (this.worker && this.isWorkerReady && !this.isWorkerSearching) {
       this.configureEngine();
     }
   }
@@ -163,10 +238,10 @@ export class StockfishEngineController {
     return this.currentDifficulty;
   }
 
-  private configureEngine() {
+  private configureEngine(skillOverride?: number) {
     if (!this.worker) return;
-    const config = AI_DIFFICULTIES[this.currentDifficulty];
-    this.worker.postMessage(`setoption name Skill Level value ${config.skillLevel}`);
+    const skill = skillOverride ?? AI_DIFFICULTIES[this.currentDifficulty].skillLevel;
+    this.worker.postMessage(`setoption name Skill Level value ${skill}`);
   }
 
   public onBestMove(callback: (move: { from: string; to: string; promotion?: string }) => void) {
@@ -180,17 +255,29 @@ export class StockfishEngineController {
   public stop() {
     this.searchCounter++;
     this.pendingSearch = null;
+    this.resolvePendingHint(null);
     if (this.onThinkingCallback) this.onThinkingCallback(false);
     if (this.fallbackTimer) {
       clearTimeout(this.fallbackTimer);
       this.fallbackTimer = null;
     }
-    if (this.worker && this.isWorkerReady) {
+    if (this.hintFallbackTimer) {
+      clearTimeout(this.hintFallbackTimer);
+      this.hintFallbackTimer = null;
+    }
+    if (this.worker && this.isWorkerReady && this.isWorkerSearching) {
+      this.discardCurrentWorkerSearch = true;
       this.worker.postMessage('stop');
     }
   }
 
   public calculateBestMove(fen: string) {
+    this.resolvePendingHint(null);
+    if (this.hintFallbackTimer) {
+      clearTimeout(this.hintFallbackTimer);
+      this.hintFallbackTimer = null;
+    }
+
     const token = ++this.searchCounter;
     if (this.onThinkingCallback) this.onThinkingCallback(true);
 
@@ -201,18 +288,75 @@ export class StockfishEngineController {
     }
 
     if (this.worker && this.isWorkerReady) {
-      this.activeSearchToken = token;
-      this.dispatchWorkerSearch(fen, config.depth, config.movetime);
+      if (this.isWorkerSearching) {
+        this.discardCurrentWorkerSearch = true;
+        this.pendingSearch = { fen, depth: config.depth, movetime: config.movetime, token, mode: 'move' };
+        this.worker.postMessage('stop');
+      } else {
+        this.dispatchWorkerSearch(fen, config.depth, config.movetime, token, 'move');
+      }
     } else if (this.workerFailed) {
       this.activeSearchToken = token;
+      this.activeSearchMode = 'move';
       this.runFallbackSearch(fen, config.depth, config.movetime, token);
     } else {
-      this.pendingSearch = { fen, depth: config.depth, movetime: config.movetime, token };
+      this.pendingSearch = { fen, depth: config.depth, movetime: config.movetime, token, mode: 'move' };
     }
   }
 
-  private dispatchWorkerSearch(fen: string, depth: number, movetime: number) {
+  /**
+   * Computes a best-move hint for the given FEN without invoking onMoveCallback or onThinkingCallback.
+   * Safe to call on the player's turn in AI mode without interfering with opponent AI logic or spinner.
+   */
+  public calculateHint(fen: string): Promise<{ from: string; to: string; promotion?: string } | null> {
+    // Never disrupt an active AI move calculation
+    if ((this.isWorkerSearching && this.activeSearchMode === 'move') || this.pendingSearch?.mode === 'move') {
+      return Promise.resolve(null);
+    }
+
+    this.resolvePendingHint(null);
+    if (this.hintFallbackTimer) {
+      clearTimeout(this.hintFallbackTimer);
+      this.hintFallbackTimer = null;
+    }
+
+    const token = ++this.searchCounter;
+    const hintDepth = 12;
+    const hintMovetime = 900;
+
+    return new Promise((resolve) => {
+      this.pendingHintResolve = resolve;
+
+      if (!this.worker && !this.workerFailed) {
+        this.initWorker();
+      }
+
+      if (this.worker && this.isWorkerReady) {
+        if (this.isWorkerSearching) {
+          this.discardCurrentWorkerSearch = true;
+          this.pendingSearch = { fen, depth: hintDepth, movetime: hintMovetime, token, mode: 'hint' };
+          this.worker.postMessage('stop');
+        } else {
+          this.dispatchWorkerSearch(fen, hintDepth, hintMovetime, token, 'hint');
+        }
+      } else if (this.workerFailed) {
+        this.activeSearchToken = token;
+        this.activeSearchMode = 'hint';
+        this.runHintFallbackSearch(fen, token);
+      } else {
+        this.pendingSearch = { fen, depth: hintDepth, movetime: hintMovetime, token, mode: 'hint' };
+      }
+    });
+  }
+
+  private dispatchWorkerSearch(fen: string, depth: number, movetime: number, token: number, mode: SearchMode) {
     if (!this.worker) return;
+    this.activeSearchToken = token;
+    this.activeSearchMode = mode;
+    this.activeSearchFen = fen;
+    this.isWorkerSearching = true;
+    this.discardCurrentWorkerSearch = false;
+    this.configureEngine(mode === 'hint' ? 20 : undefined);
     this.worker.postMessage(`position fen ${fen}`);
     this.worker.postMessage(`go depth ${depth} movetime ${movetime}`);
   }
@@ -232,6 +376,19 @@ export class StockfishEngineController {
     }, Math.min(400, movetime));
   }
 
+  private runHintFallbackSearch(fen: string, token: number) {
+    if (this.hintFallbackTimer) clearTimeout(this.hintFallbackTimer);
+    this.hintFallbackTimer = setTimeout(() => {
+      this.hintFallbackTimer = null;
+      if (token !== this.searchCounter) {
+        this.resolvePendingHint(null);
+        return;
+      }
+      const best = this.calculateTacticalMove(fen, 2, true);
+      this.resolvePendingHint(best);
+    }, 120);
+  }
+
   private parseUciMove(uci: string): { from: string; to: string; promotion?: string } {
     const from = uci.substring(0, 2);
     const to = uci.substring(2, 4);
@@ -239,12 +396,12 @@ export class StockfishEngineController {
     return { from, to, promotion };
   }
 
-  private calculateTacticalMove(fen: string, maxDepth: number): { from: string; to: string; promotion?: string } | null {
+  private calculateTacticalMove(fen: string, maxDepth: number, isHint = false): { from: string; to: string; promotion?: string } | null {
     const game = new Chess(fen);
     const moves = game.moves({ verbose: true });
     if (moves.length === 0) return null;
 
-    if (this.currentDifficulty === 'beginner' && Math.random() < 0.4) {
+    if (!isHint && this.currentDifficulty === 'beginner' && Math.random() < 0.4) {
       const randomMove = moves[Math.floor(Math.random() * moves.length)];
       return { from: randomMove.from, to: randomMove.to, promotion: randomMove.promotion };
     }

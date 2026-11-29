@@ -1,0 +1,5 @@
+Python 3.14.7
+  File "<string>", line 1
+    "from
+    ^
+SyntaxError: unterminated string literal (detected at line 1)

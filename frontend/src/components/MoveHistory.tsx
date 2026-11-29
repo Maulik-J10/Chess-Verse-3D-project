@@ -11,12 +11,18 @@ export const MoveHistory: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Group moves into pairs (White move, Black move)
-  const movePairs: { num: number; white?: { san: string; idx: number }; black?: { san: string; idx: number } }[] = [];
+  const movePairs: {
+    num: number;
+    white?: { san: string; from: string; to: string; idx: number };
+    black?: { san: string; from: string; to: string; idx: number };
+  }[] = [];
   for (let i = 0; i < history.length; i += 2) {
     movePairs.push({
       num: Math.floor(i / 2) + 1,
-      white: { san: history[i].san, idx: i },
-      black: history[i + 1] ? { san: history[i + 1].san, idx: i + 1 } : undefined,
+      white: { san: history[i].san, from: history[i].from, to: history[i].to, idx: i },
+      black: history[i + 1]
+        ? { san: history[i + 1].san, from: history[i + 1].from, to: history[i + 1].to, idx: i + 1 }
+        : undefined,
     });
   }
 
@@ -98,7 +104,8 @@ export const MoveHistory: React.FC = () => {
               {pair.white && (
                 <button
                   onClick={() => setHistoryIndex(pair.white!.idx)}
-                  className={`flex-1 text-left px-2 py-0.5 rounded transition-colors font-medium flex items-center justify-between ${historyIndex === pair.white.idx
+                  title={`${pair.white.from} → ${pair.white.to}`}
+                  className={`flex-1 text-left px-2 py-0.5 rounded transition-colors font-medium flex items-center justify-between cursor-pointer ${historyIndex === pair.white.idx
                     ? 'bg-[#c6a45c]/25 text-[#202226] font-bold border border-[#c6a45c]'
                     : 'text-[#202226] hover:bg-black/5'
                     }`}
@@ -112,7 +119,8 @@ export const MoveHistory: React.FC = () => {
               {pair.black ? (
                 <button
                   onClick={() => setHistoryIndex(pair.black!.idx)}
-                  className={`flex-1 text-left px-2 py-0.5 rounded transition-colors font-medium flex items-center justify-between ${historyIndex === pair.black.idx
+                  title={`${pair.black.from} → ${pair.black.to}`}
+                  className={`flex-1 text-left px-2 py-0.5 rounded transition-colors font-medium flex items-center justify-between cursor-pointer ${historyIndex === pair.black.idx
                     ? 'bg-[#c6a45c]/25 text-[#202226] font-bold border border-[#c6a45c]'
                     : 'text-[#666762] hover:text-[#202226] hover:bg-black/5'
                     }`}

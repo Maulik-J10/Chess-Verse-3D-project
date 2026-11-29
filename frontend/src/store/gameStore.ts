@@ -33,11 +33,17 @@ interface GameState {
   selectedSquare: string | null;
   legalMoves: LegalMoveInfo[];
   lastMove: { from: string; to: string } | null;
+  hintMove: { from: string; to: string; promotion?: PieceType } | null;
+  isHintLoading: boolean;
+  hintsRemaining: number;
+  hintOutToast: boolean;
+  keyboardCursor: string | null;
   kingInCheckSquare: string | null;
   promotionPending: { from: string; to: string } | null;
 
   // History & Analysis
   history: MoveHistoryItem[];
+  redoStack: MoveHistoryItem[][];
   historyIndex: number; // -1 means live position
   isReviewingGame: boolean;
   reviewSummary: CheckmateReviewSummary | null;
@@ -94,11 +100,17 @@ interface GameState {
   startMultiplayerGame: (room: RoomData, color: PieceColor, tc: TimeControlPreset, isCreator: boolean) => void;
   selectSquare: (square: string | null) => void;
   requestMove: (from: string, to: string, promotion?: PieceType, fromRemote?: boolean, fromAI?: boolean) => void;
+  requestHint: () => Promise<void>;
+  clearHint: () => void;
+  clearHintOutToast: () => void;
+  setKeyboardCursor: (square: string | null) => void;
+  moveKeyboardCursor: (dFile: number, dRank: number) => void;
   executePromotion: (promoPiece: PieceType) => void;
   cancelPromotion: () => void;
   enterReviewMode: () => void;
   exitReviewMode: () => void;
   undoMove: () => void;
+  redoMove: () => void;
   resign: () => void;
   offerDraw: () => void;
   acceptDraw: () => void;
@@ -166,6 +178,28 @@ function mapServerHistoryToClient(rawHistory: any[] = []): MoveHistoryItem[] {
   });
 }
 
+function extractPromotionFromSan(san: string): PieceType | undefined {
+  const match = san.match(/=([QRBN])/i);
+  return match ? (match[1].toLowerCase() as PieceType) : undefined;
+}
+
+function rebuildControllerFromHistory(history: MoveHistoryItem[], fallbackFen?: string): void {
+  chessController.reset();
+  for (const item of history) {
+    const promo = extractPromotionFromSan(item.san);
+    const res = chessController.makeMove(item.from, item.to, promo);
+    if (!res.success) {
+      if (fallbackFen) {
+        chessController.load(fallbackFen);
+      } else {
+        const last = history[history.length - 1];
+        if (last) chessController.load(last.fen);
+      }
+      return;
+    }
+  }
+}
+
 function canWinnerDeliverMateOnTimeout(fen: string, winnerColor: PieceColor): boolean {
   try {
     const board = new Chess(fen).board();
@@ -191,10 +225,10 @@ export const checkIsMobile = (): boolean => {
 const initialDeviceProfile = detectDeviceCapabilities();
 
 export const useGameStore = create<GameState>((set, get) => {
-  // Listen for engine moves in AI mode
+  // Listen for engine moves in AI mode (strictly guarded so hints never trigger AI moves)
   stockfishEngine.onBestMove((move) => {
     const state = get();
-    if (state.gameMode === 'ai' && !state.gameResult?.isOver) {
+    if (state.gameMode === 'ai' && !state.gameResult?.isOver && state.turn !== state.playerColor) {
       get().requestMove(move.from, move.to, move.promotion as PieceType | undefined, false, true);
     }
   });
@@ -214,10 +248,16 @@ export const useGameStore = create<GameState>((set, get) => {
     selectedSquare: null,
     legalMoves: [],
     lastMove: null,
+    hintMove: null,
+    isHintLoading: false,
+    hintsRemaining: 2,
+    hintOutToast: false,
+    keyboardCursor: null,
     kingInCheckSquare: null,
     promotionPending: null,
 
     history: [],
+    redoStack: [],
     historyIndex: -1,
     isReviewingGame: false,
     reviewSummary: null,
@@ -272,9 +312,15 @@ export const useGameStore = create<GameState>((set, get) => {
         selectedSquare: null,
         legalMoves: [],
         lastMove: null,
+        hintMove: null,
+        isHintLoading: false,
+        hintsRemaining: 2,
+        hintOutToast: false,
+        keyboardCursor: null,
         kingInCheckSquare: null,
         promotionPending: null,
         history: [],
+        redoStack: [],
         historyIndex: -1,
         isReviewingGame: false,
         reviewSummary: null,
@@ -333,9 +379,15 @@ export const useGameStore = create<GameState>((set, get) => {
         selectedSquare: null,
         legalMoves: [],
         lastMove: lastHistMove,
+        hintMove: null,
+        isHintLoading: false,
+        hintsRemaining: 2,
+        hintOutToast: false,
+        keyboardCursor: null,
         kingInCheckSquare: chessController.inCheck() ? chessController.getKingSquare(chessController.getTurn()) : null,
         promotionPending: null,
         history: mappedHistory,
+        redoStack: [],
         historyIndex: -1,
         isReviewingGame: false,
         reviewSummary: null,
@@ -432,9 +484,15 @@ export const useGameStore = create<GameState>((set, get) => {
             selectedSquare: null,
             legalMoves: [],
             lastMove: null,
+            hintMove: null,
+            isHintLoading: false,
+            hintsRemaining: 2,
+            hintOutToast: false,
+            keyboardCursor: null,
             kingInCheckSquare: null,
             promotionPending: null,
             history: [],
+            redoStack: [],
             historyIndex: -1,
             isReviewingGame: false,
             reviewSummary: null,
@@ -757,9 +815,12 @@ export const useGameStore = create<GameState>((set, get) => {
         selectedSquare: null,
         legalMoves: [],
         lastMove: { from, to },
+        hintMove: null,
+        isHintLoading: false,
         kingInCheckSquare: checkedKingSquare,
         promotionPending: null,
         history: newHistory,
+        redoStack: !fromAI && !fromRemote ? [] : state.redoStack,
         historyIndex: -1,
         capturedWhite: evalData.whiteCaptured,
         capturedBlack: evalData.blackCaptured,
@@ -777,6 +838,102 @@ export const useGameStore = create<GameState>((set, get) => {
       }
     },
 
+    requestHint: async () => {
+      const state = get();
+      if (
+        state.gameMode === 'menu' ||
+        state.gameMode === 'lobby' ||
+        state.gameResult?.isOver ||
+        state.isReviewingGame ||
+        state.isThinking ||
+        state.isHintLoading ||
+        (state.historyIndex !== -1 && state.historyIndex < state.history.length - 1)
+      ) {
+        return;
+      }
+      if (state.gameMode === 'ai' && state.turn !== state.playerColor) {
+        return;
+      }
+      if (state.hintsRemaining <= 0) {
+        set({ hintOutToast: true });
+        return;
+      }
+
+      const targetFen = state.fen;
+      set({ isHintLoading: true });
+
+      const best = await stockfishEngine.calculateHint(targetFen);
+      const latest = get();
+      if (
+        !best ||
+        latest.fen !== targetFen ||
+        latest.gameResult?.isOver ||
+        latest.isReviewingGame ||
+        latest.hintsRemaining <= 0
+      ) {
+        set({ isHintLoading: false });
+        return;
+      }
+
+      // Verify legality on the exact target position before exposing hintMove
+      const verifier = new ChessLogicController(targetFen);
+      const isLegal = verifier
+        .getLegalMovesForSquare(best.from)
+        .some((m) => m.to === best.to);
+
+      if (!isLegal) {
+        set({ isHintLoading: false });
+        return;
+      }
+
+      set({
+        hintMove: {
+          from: best.from,
+          to: best.to,
+          promotion: best.promotion as PieceType | undefined,
+        },
+        isHintLoading: false,
+        hintsRemaining: Math.max(0, latest.hintsRemaining - 1),
+      });
+    },
+
+    clearHint: () => set({ hintMove: null, isHintLoading: false }),
+    clearHintOutToast: () => set({ hintOutToast: false }),
+
+    setKeyboardCursor: (square) => set({ keyboardCursor: square }),
+
+    moveKeyboardCursor: (dFile, dRank) => {
+      const state = get();
+      if (
+        state.isMobile ||
+        state.gameMode === 'menu' ||
+        state.gameMode === 'lobby' ||
+        state.gameResult?.isOver ||
+        state.isReviewingGame ||
+        state.promotionPending
+      ) {
+        return;
+      }
+
+      if (!state.keyboardCursor) {
+        const initialSquare =
+          state.selectedSquare ||
+          state.lastMove?.to ||
+          (state.playerColor === 'b' ? 'e7' : 'e2');
+        set({ keyboardCursor: initialSquare });
+        return;
+      }
+
+      const fileIdx = state.keyboardCursor.charCodeAt(0) - 97;
+      const rankIdx = parseInt(state.keyboardCursor[1], 10) - 1;
+      const nextFile = Math.max(0, Math.min(7, fileIdx + dFile));
+      const nextRank = Math.max(0, Math.min(7, rankIdx + dRank));
+      const nextSquare = `${String.fromCharCode(97 + nextFile)}${nextRank + 1}`;
+      if (nextSquare !== state.keyboardCursor) {
+        set({ keyboardCursor: nextSquare });
+      }
+    },
+
     executePromotion: (promoPiece) => {
       const state = get();
       if (!state.promotionPending) return;
@@ -791,7 +948,7 @@ export const useGameStore = create<GameState>((set, get) => {
       const state = get();
       if (state.history.length === 0) return;
       const targetIdx = state.reviewSummary ? state.reviewSummary.matingMoveIndex : state.history.length - 1;
-      set({ isReviewingGame: true });
+      set({ isReviewingGame: true, hintMove: null, isHintLoading: false, keyboardCursor: null });
       get().setHistoryIndex(targetIdx);
     },
 
@@ -801,7 +958,7 @@ export const useGameStore = create<GameState>((set, get) => {
       get().setHistoryIndex(-1);
       if (state.history.length > 0) {
         const last = state.history[state.history.length - 1];
-        chessController.load(state.fen);
+        rebuildControllerFromHistory(state.history, state.fen);
         set({
           lastMove: { from: last.from, to: last.to },
           kingInCheckSquare: chessController.inCheck() ? chessController.getKingSquare(chessController.getTurn()) : null,
@@ -811,16 +968,22 @@ export const useGameStore = create<GameState>((set, get) => {
 
     undoMove: () => {
       const state = get();
-      if (state.gameMode !== 'ai' || state.gameResult?.isOver) return;
-
-      // In AI mode, undo both computer move and player move
-      chessController.undo();
-      if (chessController.getTurn() !== state.playerColor) {
-        chessController.undo();
+      if (state.gameMode !== 'ai' || state.gameResult?.isOver || state.isReviewingGame) return;
+      if (state.history.length === 0) return;
+      // If user plays Black and only AI's opening move exists, nothing of the player's to undo
+      if (state.playerColor === 'b' && state.history.length === 1 && state.turn === state.playerColor) {
+        return;
       }
 
+      stockfishEngine.stop();
+
+      // Determine exact ply count to undo: 2 if both player + AI moved, 1 if AI hasn't moved yet
+      const undoCount = state.turn === state.playerColor && state.history.length >= 2 ? 2 : 1;
+      const undoneBatch = state.history.slice(state.history.length - undoCount);
+      const updatedHistory = state.history.slice(0, state.history.length - undoCount);
+
+      rebuildControllerFromHistory(updatedHistory);
       const evalData = chessController.getCapturedAndAdvantage();
-      const updatedHistory = state.history.slice(0, Math.max(0, state.history.length - 2));
 
       set({
         fen: chessController.getFen(),
@@ -828,16 +991,86 @@ export const useGameStore = create<GameState>((set, get) => {
         pieces: chessController.getPieces(),
         selectedSquare: null,
         legalMoves: [],
-        lastMove: updatedHistory.length > 0 ? { from: updatedHistory[updatedHistory.length - 1].from, to: updatedHistory[updatedHistory.length - 1].to } : null,
+        lastMove:
+          updatedHistory.length > 0
+            ? {
+                from: updatedHistory[updatedHistory.length - 1].from,
+                to: updatedHistory[updatedHistory.length - 1].to,
+              }
+            : null,
+        hintMove: null,
+        isHintLoading: false,
+        promotionPending: null,
         kingInCheckSquare: chessController.inCheck() ? chessController.getKingSquare(chessController.getTurn()) : null,
         history: updatedHistory,
+        redoStack: [...state.redoStack, undoneBatch],
         historyIndex: -1,
         capturedWhite: evalData.whiteCaptured,
         capturedBlack: evalData.blackCaptured,
         materialAdvantage: evalData.whiteAdvantage,
+        isThinking: false,
         gameResult: null,
       });
       soundManager.playMove();
+    },
+
+    redoMove: () => {
+      const state = get();
+      if (
+        state.gameMode !== 'ai' ||
+        state.gameResult?.isOver ||
+        state.isReviewingGame ||
+        state.isThinking ||
+        state.redoStack.length === 0
+      ) {
+        return;
+      }
+
+      const nextBatch = state.redoStack[state.redoStack.length - 1];
+      const remainingRedo = state.redoStack.slice(0, -1);
+
+      rebuildControllerFromHistory(state.history, state.fen);
+      const replayedItems: MoveHistoryItem[] = [];
+      for (const item of nextBatch) {
+        const promo = extractPromotionFromSan(item.san);
+        const res = chessController.makeMove(item.from, item.to, promo);
+        if (!res.success) return;
+        replayedItems.push({
+          ...item,
+          fen: chessController.getFen(),
+        });
+      }
+
+      const updatedHistory = [...state.history, ...replayedItems];
+      const evalData = chessController.getCapturedAndAdvantage();
+      const lastReplayed = updatedHistory[updatedHistory.length - 1];
+      const nextTurn = chessController.getTurn();
+      const newFen = chessController.getFen();
+
+      set({
+        fen: newFen,
+        turn: nextTurn,
+        pieces: chessController.getPieces(),
+        selectedSquare: null,
+        legalMoves: [],
+        lastMove: lastReplayed ? { from: lastReplayed.from, to: lastReplayed.to } : null,
+        hintMove: null,
+        isHintLoading: false,
+        promotionPending: null,
+        kingInCheckSquare: chessController.inCheck() ? chessController.getKingSquare(nextTurn) : null,
+        history: updatedHistory,
+        redoStack: remainingRedo,
+        historyIndex: -1,
+        capturedWhite: evalData.whiteCaptured,
+        capturedBlack: evalData.blackCaptured,
+        materialAdvantage: evalData.whiteAdvantage,
+      });
+      soundManager.playMove();
+
+      // If only the player's move was in the batch, trigger AI response cleanly
+      if (nextTurn !== state.playerColor && !chessController.isGameOver()) {
+        stockfishEngine.calculateBestMove(newFen);
+      }
     },
 
     resign: () => {
@@ -922,8 +1155,8 @@ export const useGameStore = create<GameState>((set, get) => {
     setHistoryIndex: (index) => {
       const state = get();
       if (index === -1 || index >= state.history.length - 1) {
-        // Return to live position
-        chessController.load(state.fen);
+        // Return to live position while preserving move history in chessController
+        rebuildControllerFromHistory(state.history, state.fen);
         const latestMove =
           state.history.length > 0
             ? {
@@ -936,6 +1169,8 @@ export const useGameStore = create<GameState>((set, get) => {
           pieces: chessController.getPieces(),
           selectedSquare: null,
           legalMoves: [],
+          hintMove: null,
+          isHintLoading: false,
           lastMove: latestMove,
           kingInCheckSquare: chessController.inCheck()
             ? chessController.getKingSquare(chessController.getTurn())
@@ -951,6 +1186,8 @@ export const useGameStore = create<GameState>((set, get) => {
             pieces: preview.getPieces(),
             selectedSquare: null,
             legalMoves: [],
+            hintMove: null,
+            isHintLoading: false,
             lastMove: { from: targetMove.from, to: targetMove.to },
             kingInCheckSquare: preview.inCheck()
               ? preview.getKingSquare(preview.getTurn())
@@ -1090,9 +1327,15 @@ export const useGameStore = create<GameState>((set, get) => {
         selectedSquare: null,
         legalMoves: [],
         lastMove: null,
+        hintMove: null,
+        isHintLoading: false,
+        hintsRemaining: 2,
+        hintOutToast: false,
+        keyboardCursor: null,
         kingInCheckSquare: null,
         promotionPending: null,
         history: [],
+        redoStack: [],
         historyIndex: -1,
         isReviewingGame: false,
         reviewSummary: null,
@@ -1118,6 +1361,12 @@ export const useGameStore = create<GameState>((set, get) => {
         gameMode: 'menu',
         selectedSquare: null,
         legalMoves: [],
+        hintMove: null,
+        isHintLoading: false,
+        hintsRemaining: 2,
+        hintOutToast: false,
+        keyboardCursor: null,
+        redoStack: [],
         isThinking: false,
         isReviewingGame: false,
         reviewSummary: null,

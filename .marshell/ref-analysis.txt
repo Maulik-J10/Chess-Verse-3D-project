@@ -1,0 +1,53 @@
+Grand Chess Room — Reference Asset Analysis
+=============================================
+
+1. Piece Sprite Sheets (black.png & white.png)
+----------------------------------------------
+Both files are 2752 x 1536 RGBA PNGs (opaque alpha = 255 everywhere) on a solid white studio backdrop (#FFFFFF) with a subtle neutral-gray contact floor shadow connecting beneath the bases (y >= 1330..1405).
+Layout: 1 row x 6 columns, ordered left-to-right: King (k), Queen (q), Bishop (b), Knight (n), Rook (r), Pawn (p).
+
+Exact Crop Rectangles (x, y, w, h in pixels, top-left origin, 4px anti-aliasing padding clamped within inter-piece gap midpoints):
+
+black.png (2752 x 1536):
+  k (King)   : x=106,  y=115, w=449, h=1274  (tight: 110, 119, 441, 1266; aspect=0.3524)
+  q (Queen)  : x=580,  y=268, w=436, h=1121  (tight: 584, 272, 428, 1113; aspect=0.3889)
+  b (Bishop) : x=1040, y=433, w=396, h=954   (tight: 1044, 437, 388, 946; aspect=0.4151)
+  n (Knight) : x=1449, y=504, w=412, h=884   (tight: 1453, 508, 404, 876; aspect=0.4661)
+  r (Rook)   : x=1891, y=628, w=402, h=759   (tight: 1895, 632, 394, 751; aspect=0.5296)
+  p (Pawn)   : x=2323, y=709, w=359, h=677   (tight: 2327, 713, 351, 669; aspect=0.5303)
+
+white.png (2752 x 1536):
+  k (King)   : x=105,  y=114, w=453, h=1275  (tight: 109, 118, 445, 1267; aspect=0.3553)
+  q (Queen)  : x=580,  y=268, w=439, h=1121  (tight: 584, 272, 431, 1113; aspect=0.3916)
+  b (Bishop) : x=1036, y=432, w=403, h=955   (tight: 1040, 436, 395, 947; aspect=0.4220)
+  n (Knight) : x=1445, y=503, w=417, h=884   (tight: 1449, 507, 409, 876; aspect=0.4717)
+  r (Rook)   : x=1888, y=627, w=407, h=761   (tight: 1892, 631, 399, 753; aspect=0.5348)
+  p (Pawn)   : x=2321, y=707, w=362, h=679   (tight: 2325, 711, 354, 671; aspect=0.5331)
+
+Background Removal Strategy:
+  Since both PNGs have alpha=255 with a white studio backdrop and gray contact shadows, pieceSpriteAtlas.ts performs an exterior flood-fill (BFS from each sprite cell's perimeter, excluding only interior specular highlights) + color-defringing against white so edges remain crisp with zero white halo on both light and dark squares.
+  Each color loads a single 2752x1536 CanvasTexture atlas (SRGBColorSpace, LinearMipmapLinearFilter), and each piece selects its sprite via UV offset/repeat:
+    offset.x = x / W, repeat.x = w / W
+    offset.y = 1 - (y + h) / H, repeat.y = h / H
+
+2. Board Texture (chess board.png)
+----------------------------------
+Dimensions: 2400 x 1792 RGBA PNG (alpha = 255).
+The image is a perspective 3D render of a walnut-framed wooden chessboard on a white background.
+Standard chess orientation matches Three.js board coordinates:
+  - Top-left corner (a8, world x=-4, z=-4): Light maple square
+  - Top-right corner (h8, world x=+4, z=-4): Dark walnut square
+  - Bottom-left corner (a1, world x=-4, z=+4): Dark walnut square
+  - Bottom-right corner (h1, world x=+4, z=+4): Light maple square
+
+Exact 8x8 Playing Grid Corner Coordinates (inset ~2px inside the black perimeter groove):
+  Top-Left  (a8 outer corner): (530.5, 267.5)
+  Top-Right (h8 outer corner): (1869.5, 267.5)
+  Bot-Right (h1 outer corner): (2074.5, 1260.0)
+  Bot-Left  (a1 outer corner): (324.5, 1260.0)
+
+Board Surface Mapping Strategy:
+  Because the playing area in chess board.png is a perspective trapezoid, mapping the raw image directly onto a flat 8x8 quad would misalign the 64 squares.
+  Instead, at load time we apply an inverse projective homography (dst 1024x1024 square -> src trapezoid corners above, bilinear sampled) onto an offscreen canvas to produce a square, pixel-aligned 8x8 playing-surface CanvasTexture (SRGBColorSpace, LinearMipmapLinearFilter, anisotropic filtering).
+  Mapped onto a single 8.0 x 8.0 PlaneGeometry (rotated -PI/2 around X, centered at [0, 0.06, 0] in boardGroup at y=1.35) so each square aligns 1:1 with 1.0 x 1.0 world units and all highlight/legal-move/check overlays and raycast square resolution align accurately.
+  The walnut frame & subtle champagne-gold inner beading around the 8x8 surface match the dark walnut aesthetic of chess board.png.

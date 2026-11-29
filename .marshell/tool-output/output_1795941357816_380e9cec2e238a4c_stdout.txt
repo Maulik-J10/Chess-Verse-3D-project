@@ -1,0 +1,16 @@
+
+> grand-chess-room-backend@1.0.0 test:rules
+> tsx src/tests/chessRules.test.ts
+
+--- STARTING FIDE CHESS RULES & SERVICE TESTS ---
+✓ Pawn and Knight moves passed
+✓ Illegal move correctly rejected
+✓ Out-of-turn move correctly rejected
+✓ Checkmate detection passed
+✓ Castling (Kingside and Queenside) passed
+✓ Castling through check correctly forbidden
+✓ En passant capture passed
+✓ Pawn promotion passed
+✓ ClockService init, turn transitions, and increment passed
+✓ RoomService create, 6-digit code uniqueness, validation, and 2-player join passed
+--- ALL TESTS PASSED SUCCESSFULLY! ---

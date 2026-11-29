@@ -1,0 +1,1 @@
+Add-Type -AssemblyName System.Drawing; foreach( in @('black.png','white.png','chess board.png')){ ='D:\Chess game 3d\References\'+; =[System.Drawing.Image]::FromFile(); Write-Host (+' -> '+.Width+'x'+.Height); .Dispose() }
