@@ -6,6 +6,8 @@ export interface GeometryPartSpec {
   pos?: [number, number, number];
   rot?: [number, number, number];
   scale?: [number, number, number];
+  /** Optional uniform vertex shade multiplier (0..1) baked into RGB vertex color for cavity AO */
+  ao?: number;
 }
 
 const _mat4 = new THREE.Matrix4();
@@ -16,33 +18,61 @@ const _scale = new THREE.Vector3();
 
 /**
  * Merges multiple transformed BufferGeometries into a single static BufferGeometry.
- * Normalizes indexing and vertex attributes (position, normal, uv) and immediately
- * disposes intermediate clones to prevent memory leaks.
+ * Normalizes indexing and vertex attributes (position, normal, uv, and optional color AO)
+ * and immediately disposes intermediate clones to prevent memory leaks.
  */
 export function mergeTransformedParts(parts: GeometryPartSpec[]): THREE.BufferGeometry {
   if (parts.length === 0) {
     return new THREE.BufferGeometry();
   }
 
+  const preserveVertexColors = parts.some(
+    (p) => p.ao !== undefined || Boolean(p.geo.getAttribute('color'))
+  );
   const prepared: THREE.BufferGeometry[] = [];
 
   for (let i = 0; i < parts.length; i++) {
-    const { geo, pos, rot, scale } = parts[i];
+    const { geo, pos, rot, scale, ao } = parts[i];
     const cloned = geo.index ? geo.toNonIndexed() : geo.clone();
 
     if (!cloned.getAttribute('normal')) {
       cloned.computeVertexNormals();
     }
+    const vertCount = cloned.getAttribute('position').count;
     if (!cloned.getAttribute('uv')) {
-      const count = cloned.getAttribute('position').count;
-      cloned.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      cloned.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vertCount * 2), 2));
     }
 
-    // Keep only position, normal, uv so attributes match cleanly across heterogeneous primitives
+    if (preserveVertexColors) {
+      const existingColor = cloned.getAttribute('color');
+      const shade = ao !== undefined ? ao : 1.0;
+      if (!existingColor) {
+        const colors = new Float32Array(vertCount * 3);
+        colors.fill(shade);
+        cloned.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      } else if (ao !== undefined && ao !== 1.0) {
+        for (let v = 0; v < vertCount; v++) {
+          existingColor.setXYZ(
+            v,
+            existingColor.getX(v) * ao,
+            existingColor.getY(v) * ao,
+            existingColor.getZ(v) * ao
+          );
+        }
+        existingColor.needsUpdate = true;
+      }
+    }
+
+    // Keep only matching attributes across heterogeneous primitives
     const attrNames = Object.keys(cloned.attributes);
     for (let k = 0; k < attrNames.length; k++) {
       const name = attrNames[k];
-      if (name !== 'position' && name !== 'normal' && name !== 'uv') {
+      if (
+        name !== 'position' &&
+        name !== 'normal' &&
+        name !== 'uv' &&
+        (!preserveVertexColors || name !== 'color')
+      ) {
         cloned.deleteAttribute(name);
       }
     }

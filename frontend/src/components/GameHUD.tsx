@@ -121,14 +121,14 @@ const TacticalBoardOverlay: React.FC = () => {
   const cellSize = 20;
 
   return (
-    <div className="bg-[#f7f7f4]/[0.97] border border-[#c6a45c]/35 rounded-2xl p-2.5 shadow-royal-card text-[#202226]">
-      <div className="flex items-center justify-between text-[11px] font-serif font-bold text-[#666762] mb-1.5 px-0.5">
+    <div className="bg-[#f7f7f4]/[0.97] border border-[#c6a45c]/35 rounded-xl p-2 shadow-royal-card text-[#202226] w-full">
+      <div className="flex items-center justify-between text-[10.5px] font-serif font-bold text-[#666762] mb-1 px-0.5">
         <span className="flex items-center gap-1">
-          <Compass className="w-3.5 h-3.5 text-[#c6a45c]" />
+          <Compass className="w-3 h-3 text-[#c6a45c]" />
           <span>Tactical Overlay</span>
         </span>
         {lastMove && (
-          <span className="font-mono text-[10px] text-[#202226] bg-[#c6a45c]/15 px-1.5 py-0.5 rounded">
+          <span className="font-mono text-[9.5px] text-[#202226] bg-[#c6a45c]/15 px-1.5 py-0.5 rounded leading-none">
             {lastMove.from}→{lastMove.to}
           </span>
         )}
@@ -848,29 +848,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({ onOpenSettings, onOpenRules })
             </div>
           </div>
 
-          {/* 2D Tactical Overlay with Last-Move Arrow, Hint Arrow, Check Pulse & Cursor */}
-          <div className="flex flex-col gap-1.5">
-            {showTacticalOverlay ? (
-              <div>
-                <TacticalBoardOverlay />
-                <button
-                  onClick={() => setShowTacticalOverlay(false)}
-                  className="mt-1 w-full text-center text-[10px] text-[#f7f7f4]/75 hover:text-[#f7f7f4] cursor-pointer"
-                >
-                  Hide Tactical Overlay
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => setShowTacticalOverlay(true)}
-                className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#f7f7f4]/[0.92] border border-[#c6a45c]/35 text-[11px] font-serif font-bold text-[#202226] shadow-sm cursor-pointer hover:bg-[#f7f7f4]"
-              >
-                <Compass className="w-3.5 h-3.5 text-[#c6a45c]" />
-                <span>Show Tactical Overlay</span>
-              </button>
-            )}
-          </div>
-
           {/* Multiplayer Opponent Disconnect Notice */}
           {multiplayer.opponentDisconnected && (
             <div className="bg-red-50 border border-red-300 rounded-xl p-2.5 text-xs text-red-800 animate-pulse text-center font-semibold">
@@ -900,8 +877,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({ onOpenSettings, onOpenRules })
           )}
         </div>
 
-        {/* Right Side: Move History, Review Analysis & Camera Presets */}
-        <div className={`pointer-events-auto flex flex-col gap-2 shrink-0 ${isReviewingGame ? 'w-64 xl:w-72' : 'w-56 xl:w-64'}`}>
+        {/* Right Side: Move History, Review Analysis, Camera Presets & Compact Tactical Overlay */}
+        <div
+          className={`pointer-events-auto flex flex-col gap-2 shrink-0 max-h-[calc(100vh-148px)] overflow-y-auto ${isReviewingGame ? 'w-64 xl:w-72' : 'w-56 xl:w-64'
+            }`}
+        >
           {isReviewingGame && <CheckmateReviewPanel compact />}
           <MoveHistory />
 
@@ -926,6 +906,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({ onOpenSettings, onOpenRules })
               ))}
             </div>
           </div>
+
+          {/* 2D Tactical Overlay — Positioned directly below Camera Views */}
+          <div className="flex flex-col items-end gap-1 w-full">
+            {showTacticalOverlay ? (
+              <div className="w-[172px] xl:w-[186px] flex flex-col items-stretch">
+                <TacticalBoardOverlay />
+                <button
+                  onClick={() => setShowTacticalOverlay(false)}
+                  className="mt-1 w-full py-1 px-2.5 rounded-xl bg-[#f7f7f4]/[0.92] border border-[#c6a45c]/35 text-center text-[10px] font-serif font-semibold text-[#666762] hover:text-[#202226] hover:bg-[#f7f7f4] shadow-sm cursor-pointer transition-colors"
+                >
+                  Hide Tactical Overlay
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setShowTacticalOverlay(true)}
+                className="w-[172px] xl:w-[186px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#f7f7f4]/[0.92] border border-[#c6a45c]/35 text-[11px] font-serif font-bold text-[#202226] shadow-sm cursor-pointer hover:bg-[#f7f7f4]"
+              >
+                <Compass className="w-3.5 h-3.5 text-[#c6a45c]" />
+                <span>Show Tactical Overlay</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -936,42 +939,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({ onOpenSettings, onOpenRules })
         {/* Left Side Game Actions */}
         <div className="flex items-center gap-2">
           {gameMode === 'ai' && (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => (hintMove ? clearHint() : requestHint())}
-                disabled={
-                  !isMyTurn ||
-                  isThinking ||
-                  isHintLoading ||
-                  isGameOver ||
-                  isReviewingGame ||
-                  (historyIndex !== -1 && historyIndex < history.length - 1)
-                }
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-all cursor-pointer active:scale-95 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed ${
-                  hintMove
-                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900 hover:bg-emerald-100'
-                    : 'bg-white hover:bg-[#c6a45c]/10 border-[#d6d6d2] text-[#202226]'
+            <button
+              onClick={() => (hintMove ? clearHint() : requestHint())}
+              disabled={
+                !isMyTurn ||
+                isThinking ||
+                isHintLoading ||
+                isGameOver ||
+                isReviewingGame ||
+                (historyIndex !== -1 && historyIndex < history.length - 1)
+              }
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border font-medium transition-all cursor-pointer active:scale-95 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed ${hintMove
+                ? 'bg-emerald-50 border-emerald-400 text-emerald-900 hover:bg-emerald-100'
+                : 'bg-white hover:bg-[#c6a45c]/10 border-[#d6d6d2] text-[#202226]'
                 }`}
-                title="Ask Stockfish for the best move (Shortcut: H)"
-              >
-                {isHintLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
-                ) : (
-                  <Lightbulb className={`w-3.5 h-3.5 ${hintMove ? 'text-emerald-600' : 'text-[#c6a45c]'}`} />
-                )}
-                <span>{isHintLoading ? 'Analyzing...' : hintMove ? `Hint: ${hintMove.from}→${hintMove.to}` : 'Hint'}</span>
-              </button>
+              title={`Ask Stockfish for the best move — ${hintsRemaining} remaining (Shortcut: H)`}
+              aria-label={
+                isHintLoading
+                  ? 'Analyzing best move'
+                  : hintMove
+                    ? `Hint active: ${hintMove.from} to ${hintMove.to}, ${hintsRemaining} remaining`
+                    : `Hint (${hintsRemaining} remaining)`
+              }
+            >
+              {isHintLoading ? (
+                <Loader2 className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
+              ) : (
+                <Lightbulb className={`w-3.5 h-3.5 ${hintMove ? 'text-emerald-600' : 'text-[#c6a45c]'}`} />
+              )}
+              <span>{isHintLoading ? 'Analyzing...' : hintMove ? `Hint: ${hintMove.from}→${hintMove.to}` : 'Hint'}</span>
               <span
-                className={`px-2 py-1 rounded-lg border text-[11px] font-mono font-bold ${
-                  hintsRemaining === 0
-                    ? 'bg-red-50 border-red-200 text-red-600'
-                    : 'bg-[#f7f7f4] border-[#c6a45c]/35 text-[#666762]'
-                }`}
-                aria-label={`Hints remaining: ${hintsRemaining}`}
+                className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold leading-none ${hintsRemaining === 0
+                  ? 'bg-red-100 text-red-600'
+                  : hintMove
+                    ? 'bg-emerald-200/80 text-emerald-900'
+                    : 'bg-[#c6a45c]/15 text-[#7c6125]'
+                  }`}
               >
-                {`Hint-${hintsRemaining}`}
+                {hintsRemaining}
               </span>
-            </div>
+            </button>
           )}
 
           <button
@@ -1122,41 +1129,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({ onOpenSettings, onOpenRules })
         <div className="flex items-center justify-between gap-1.5 bg-[#f7f7f4]/95 px-2 py-1.5 rounded-2xl border border-[#c6a45c]/35 shadow-royal-card">
           <div className="flex items-center gap-1">
             {gameMode === 'ai' && (
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => (hintMove ? clearHint() : requestHint())}
-                  disabled={
-                    !isMyTurn ||
-                    isThinking ||
-                    isHintLoading ||
-                    isGameOver ||
-                    isReviewingGame ||
-                    (historyIndex !== -1 && historyIndex < history.length - 1)
-                  }
-                  className={`flex items-center justify-center min-w-[38px] h-10 px-2 rounded-xl border font-medium text-xs cursor-pointer disabled:opacity-40 ${
-                    hintMove
-                      ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
-                      : 'bg-white active:bg-gray-100 border-[#d6d6d2] text-[#202226]'
+              <button
+                onClick={() => (hintMove ? clearHint() : requestHint())}
+                disabled={
+                  !isMyTurn ||
+                  isThinking ||
+                  isHintLoading ||
+                  isGameOver ||
+                  isReviewingGame ||
+                  (historyIndex !== -1 && historyIndex < history.length - 1)
+                }
+                className={`flex items-center justify-center gap-1 min-w-[44px] h-10 px-2.5 rounded-xl border font-medium text-xs cursor-pointer disabled:opacity-40 ${hintMove
+                  ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                  : 'bg-white active:bg-gray-100 border-[#d6d6d2] text-[#202226]'
                   }`}
-                  title="Hint (Best Move)"
-                >
-                  {isHintLoading ? (
-                    <Loader2 className="w-4 h-4 text-emerald-600 animate-spin" />
-                  ) : (
-                    <Lightbulb className={`w-4 h-4 ${hintMove ? 'text-emerald-600' : 'text-[#c6a45c]'}`} />
-                  )}
-                </button>
+                title={`Hint — ${hintsRemaining} remaining`}
+                aria-label={`Hint (${hintsRemaining} remaining)`}
+              >
+                {isHintLoading ? (
+                  <Loader2 className="w-4 h-4 text-emerald-600 animate-spin" />
+                ) : (
+                  <Lightbulb className={`w-4 h-4 ${hintMove ? 'text-emerald-600' : 'text-[#c6a45c]'}`} />
+                )}
                 <span
-                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold whitespace-nowrap ${
-                    hintsRemaining === 0
-                      ? 'bg-red-50 border-red-200 text-red-600'
-                      : 'bg-white border-[#c6a45c]/35 text-[#666762]'
-                  }`}
-                  aria-label={`Hints remaining: ${hintsRemaining}`}
+                  className={`text-[11px] font-mono font-bold leading-none ${hintsRemaining === 0 ? 'text-red-600' : hintMove ? 'text-emerald-800' : 'text-[#666762]'
+                    }`}
                 >
-                  {`Hint-${hintsRemaining}`}
+                  {hintsRemaining}
                 </span>
-              </div>
+              </button>
             )}
 
             <button

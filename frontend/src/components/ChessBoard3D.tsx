@@ -3,79 +3,21 @@ import { useThree, ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useGameStore } from '../store/gameStore';
 import { ChessPiece3D } from './ChessPiece3D';
-import { mergeTransformedParts, NO_RAYCAST } from '../utils/geometryUtils';
+import { NO_RAYCAST } from '../utils/geometryUtils';
 import { PieceColor, PieceData, PieceType } from '../chess/types';
 
 // Files and Ranks
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['1', '2', '3', '4', '5', '6', '7', '8'];
 
-const BOARD_REF_URL = '/assets/refs/chess board.png';
-
-// Exact 8x8 playing-grid corners measured in References/chess board.png (2400 x 1792),
-// inset ~2px inside the dark border groove: [TL(a8), TR(h8), BR(h1), BL(a1)].
-const BOARD_GRID_CORNERS: ReadonlyArray<readonly [number, number]> = [
-  [530.5, 267.5],
-  [1869.5, 267.5],
-  [2074.5, 1260.0],
-  [324.5, 1260.0],
-];
+// Pre-baked 1024x1024 WebP rectified directly from References/chess board.png (~104 KB vs 6.35 MB raw PNG)
+const BOARD_SURFACE_WEBP_URL = '/assets/board/chessboard-surface.webp';
 
 function squareToXZ(square: string): [number, number] {
   if (!square || square.length < 2) return [0, 0];
   const fIdx = square.charCodeAt(0) - 97;
   const rIdx = parseInt(square[1], 10) - 1;
   return [fIdx - 3.5, 3.5 - rIdx];
-}
-
-/**
- * Solves 8-parameter projective homography mapping normalized [0..1]^2 -> source pixel (x, y).
- */
-function solveHomography(
-  dstPts: ReadonlyArray<readonly [number, number]>,
-  srcPts: ReadonlyArray<readonly [number, number]>
-): number[] {
-  const mat: number[][] = [];
-  for (let i = 0; i < 4; i++) {
-    const [u, v] = dstPts[i];
-    const [x, y] = srcPts[i];
-    mat.push([u, v, 1, 0, 0, 0, -u * x, -v * x, x]);
-    mat.push([0, 0, 0, u, v, 1, -u * y, -v * y, y]);
-  }
-
-  // Gaussian elimination with partial pivoting
-  const n = 8;
-  for (let col = 0; col < n; col++) {
-    let pivotRow = col;
-    let maxAbs = Math.abs(mat[col][col]);
-    for (let row = col + 1; row < n; row++) {
-      const val = Math.abs(mat[row][col]);
-      if (val > maxAbs) {
-        maxAbs = val;
-        pivotRow = row;
-      }
-    }
-    if (pivotRow !== col) {
-      const tmp = mat[col];
-      mat[col] = mat[pivotRow];
-      mat[pivotRow] = tmp;
-    }
-
-    const pivot = mat[col][col] || 1e-12;
-    for (let k = col; k <= n; k++) {
-      mat[col][k] /= pivot;
-    }
-    for (let row = 0; row < n; row++) {
-      if (row === col) continue;
-      const factor = mat[row][col];
-      if (factor === 0) continue;
-      for (let k = col; k <= n; k++) {
-        mat[row][k] -= factor * mat[col][k];
-      }
-    }
-  }
-
-  return mat.map((row) => row[n]);
 }
 
 function createFallbackBoardTexture(): THREE.CanvasTexture | null {
@@ -118,95 +60,7 @@ function loadRectifiedBoardTexture(): Promise<THREE.Texture> {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const srcW = img.naturalWidth || 2400;
-      const srcH = img.naturalHeight || 1792;
-      const srcCanvas = document.createElement('canvas');
-      srcCanvas.width = srcW;
-      srcCanvas.height = srcH;
-      const srcCtx = srcCanvas.getContext('2d');
-      if (!srcCtx) {
-        reject(new Error('Failed to create 2D context for board texture'));
-        return;
-      }
-      srcCtx.drawImage(img, 0, 0, srcW, srcH);
-      const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
-
-      const outSize = 1024;
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = outSize;
-      outCanvas.height = outSize;
-      const outCtx = outCanvas.getContext('2d');
-      if (!outCtx) {
-        reject(new Error('Failed to create output 2D context for board texture'));
-        return;
-      }
-      const outImg = outCtx.createImageData(outSize, outSize);
-      const dstData = outImg.data;
-
-      const scaleX = srcW / 2400;
-      const scaleY = srcH / 1792;
-      const scaledCorners = BOARD_GRID_CORNERS.map(
-        ([x, y]) => [x * scaleX, y * scaleY] as const
-      );
-      const [h0, h1, h2, h3, h4, h5, h6, h7] = solveHomography(
-        [
-          [0, 0],
-          [1, 0],
-          [1, 1],
-          [0, 1],
-        ],
-        scaledCorners
-      );
-
-      const maxSrcX = srcW - 2;
-      const maxSrcY = srcH - 2;
-
-      for (let py = 0; py < outSize; py++) {
-        const v = (py + 0.5) / outSize;
-        const rowOffset = py * outSize;
-        for (let px = 0; px < outSize; px++) {
-          const u = (px + 0.5) / outSize;
-          const denom = h6 * u + h7 * v + 1;
-          const sx = (h0 * u + h1 * v + h2) / denom;
-          const sy = (h3 * u + h4 * v + h5) / denom;
-
-          const x0 = Math.max(0, Math.min(maxSrcX, sx | 0));
-          const y0 = Math.max(0, Math.min(maxSrcY, sy | 0));
-          const fx = Math.max(0, Math.min(1, sx - x0));
-          const fy = Math.max(0, Math.min(1, sy - y0));
-          const invFx = 1 - fx;
-          const invFy = 1 - fy;
-
-          const i00 = (y0 * srcW + x0) * 4;
-          const i10 = i00 + 4;
-          const i01 = i00 + srcW * 4;
-          const i11 = i01 + 4;
-
-          const w00 = invFx * invFy;
-          const w10 = fx * invFy;
-          const w01 = invFx * fy;
-          const w11 = fx * fy;
-
-          const outIdx = (rowOffset + px) * 4;
-          dstData[outIdx] =
-            srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11;
-          dstData[outIdx + 1] =
-            srcData[i00 + 1] * w00 +
-            srcData[i10 + 1] * w10 +
-            srcData[i01 + 1] * w01 +
-            srcData[i11 + 1] * w11;
-          dstData[outIdx + 2] =
-            srcData[i00 + 2] * w00 +
-            srcData[i10 + 2] * w10 +
-            srcData[i01 + 2] * w01 +
-            srcData[i11 + 2] * w11;
-          dstData[outIdx + 3] = 255;
-        }
-      }
-
-      outCtx.putImageData(outImg, 0, 0);
-
-      const texture = new THREE.CanvasTexture(outCanvas);
+      const texture = new THREE.Texture(img);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.generateMipmaps = true;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -223,7 +77,7 @@ function loadRectifiedBoardTexture(): Promise<THREE.Texture> {
       boardTexturePromise = null;
       reject(err);
     };
-    img.src = BOARD_REF_URL;
+    img.src = BOARD_SURFACE_WEBP_URL;
   });
 
   return boardTexturePromise;
@@ -233,77 +87,414 @@ if (typeof document !== 'undefined') {
   void loadRectifiedBoardTexture();
 }
 
+/**
+ * Generates shared warm walnut diffuse, roughness, and subtle grain bump textures
+ * sampled directly from chess board.png walnut molding palette.
+ */
+function createWalnutWoodTextures(): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} | null {
+  if (typeof document === 'undefined') return null;
+
+  const isCompactTier = typeof window !== 'undefined' && window.innerWidth <= 768;
+  const w = isCompactTier ? 256 : 512;
+  const h = isCompactTier ? 128 : 256;
+
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = w;
+  diffCanvas.height = h;
+  const dCtx = diffCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rCtx = roughCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  if (!dCtx || !rCtx || !bCtx) return null;
+
+  const dImg = dCtx.createImageData(w, h);
+  const rImg = rCtx.createImageData(w, h);
+  const bImg = bCtx.createImageData(w, h);
+
+  let seed = 48173;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const rowJitter = new Float32Array(h);
+  for (let y = 0; y < h; y++) {
+    rowJitter[y] = (nextRand() - 0.5) * 0.45;
+  }
+
+  for (let y = 0; y < h; y++) {
+    const yn = y / h;
+    for (let x = 0; x < w; x++) {
+      const xn = x / w;
+      const tau = Math.PI * 2;
+      const warp =
+        Math.sin(xn * tau * 1 + yn * tau * 2) * 0.085 +
+        Math.sin(xn * tau * 2 - 0.7) * 0.045;
+      const bandPos = (yn * 11.5 + warp * 8.0 + rowJitter[y]) * tau;
+      const fiberWave = 0.5 + 0.5 * Math.sin(bandPos);
+      const fineStreak = 0.5 + 0.5 * Math.sin(yn * tau * 37.0 + xn * tau * 2.0 + warp * 12.0);
+      const pore = nextRand() < 0.045 ? -0.18 : (nextRand() - 0.5) * 0.05;
+
+      // Natural medium-dark walnut (#3d2517 dark vein -> #623f2a mid -> #774e35 satin streak)
+      const tone = Math.max(0, Math.min(1, fiberWave * 0.58 + fineStreak * 0.28 + 0.14 + pore));
+      const r = Math.round(58 + tone * 58);
+      const g = Math.round(34 + tone * 41);
+      const b = Math.round(21 + tone * 29);
+
+      const roughVal = Math.round((0.33 + (1 - tone) * 0.16) * 255);
+      const bumpVal = Math.round(Math.max(0, Math.min(255, 118 + (tone - 0.5) * 90)));
+
+      const idx = (y * w + x) * 4;
+      dImg.data[idx] = r;
+      dImg.data[idx + 1] = g;
+      dImg.data[idx + 2] = b;
+      dImg.data[idx + 3] = 255;
+
+      rImg.data[idx] = roughVal;
+      rImg.data[idx + 1] = roughVal;
+      rImg.data[idx + 2] = roughVal;
+      rImg.data[idx + 3] = 255;
+
+      bImg.data[idx] = bumpVal;
+      bImg.data[idx + 1] = bumpVal;
+      bImg.data[idx + 2] = bumpVal;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+
+  dCtx.putImageData(dImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  const configureTex = (canvas: HTMLCanvasElement, isSRGB: boolean) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = isCompactTier ? 2 : 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: configureTex(diffCanvas, true),
+    roughnessMap: configureTex(roughCanvas, false),
+    bumpMap: configureTex(bumpCanvas, false),
+  };
+}
+
+/**
+ * Builds closed 3D walnut frame geometry with 4 symmetrical 45-degree diagonal corner cuts,
+ * layered beveled rim profiles matching chess board.png, and recessed dark inner V-groove.
+ */
+function buildWalnutChessboardGeometries(): {
+  frameMergedGeo: THREE.BufferGeometry;
+  grooveGeo: THREE.BufferGeometry;
+} {
+  type RingPt = readonly [number, number];
+  type Vec3 = readonly [number, number, number];
+
+  const makeMeshAccumulator = () => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+
+    const pushTri = (
+      a: Vec3,
+      b: Vec3,
+      c: Vec3,
+      n: Vec3,
+      uvA: readonly [number, number],
+      uvB: readonly [number, number],
+      uvC: readonly [number, number]
+    ) => {
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      normals.push(n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2]);
+      uvs.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1]);
+    };
+
+    const computeNormal = (a: Vec3, b: Vec3, c: Vec3): Vec3 => {
+      const ux = b[0] - a[0];
+      const uy = b[1] - a[1];
+      const uz = b[2] - a[2];
+      const vx = c[0] - a[0];
+      const vy = c[1] - a[1];
+      const vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      return [nx / len, ny / len, nz / len];
+    };
+
+    const pushQuadWithGrain = (
+      a: Vec3,
+      b: Vec3,
+      q1: Vec3,
+      q0: Vec3,
+      vA: number,
+      vB: number
+    ) => {
+      const n = computeNormal(a, q0, q1);
+      const ex = b[0] - a[0];
+      const ez = b[2] - a[2];
+      const elen = Math.hypot(ex, ez) || 1;
+      const tx = ex / elen;
+      const tz = ez / elen;
+      const uScale = 0.24;
+      const projU = (p: Vec3) => (p[0] * tx + p[2] * tz) * uScale;
+      pushTri(a, q0, q1, n, [projU(a), vA], [projU(q0), vB], [projU(q1), vB]);
+      pushTri(a, q1, b, n, [projU(a), vA], [projU(q1), vB], [projU(b), vA]);
+    };
+
+    const buildGeo = () => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.computeBoundingSphere();
+      return geo;
+    };
+
+    return { pushTri, pushQuadWithGrain, buildGeo };
+  };
+
+  const squareRing = (r: number): RingPt[] => [
+    [-r, r],
+    [r, r],
+    [r, -r],
+    [-r, -r],
+  ];
+
+  // Outer octagonal ring with 4 equal 45-degree corner chamfers starting at R0=4.66, c0=0.70
+  const R0 = 4.66;
+  const S0 = 3.96;
+  const DIAG_DELTA = Math.SQRT2 - 1;
+  const octagonRing = (t: number): RingPt[] => {
+    const R = R0 + t;
+    const S = S0 + t * DIAG_DELTA;
+    return [
+      [-S, R],
+      [S, R],
+      [R, S],
+      [R, -S],
+      [S, -R],
+      [-S, -R],
+      [-R, -S],
+      [-R, S],
+    ];
+  };
+
+  // 1. Dark recessed V-groove bordering the 8x8 playing field
+  const grooveAcc = makeMeshAccumulator();
+  const grooveStations: ReadonlyArray<readonly [number, number]> = [
+    [4.0, 0.058],
+    [4.034, 0.064],
+    [4.058, 0.044],
+    [4.084, 0.074],
+  ];
+  let gV = 0;
+  for (let s = 0; s < grooveStations.length - 1; s++) {
+    const [r0, y0] = grooveStations[s];
+    const [r1, y1] = grooveStations[s + 1];
+    const ring0 = squareRing(r0);
+    const ring1 = squareRing(r1);
+    const nextV = gV + Math.hypot(r1 - r0, y1 - y0) * 0.4;
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      grooveAcc.pushQuadWithGrain(
+        [ring0[i][0], y0, ring0[i][1]],
+        [ring0[j][0], y0, ring0[j][1]],
+        [ring1[j][0], y1, ring1[j][1]],
+        [ring1[i][0], y1, ring1[i][1]],
+        gV,
+        nextV
+      );
+    }
+    gV = nextV;
+  }
+
+  // 2. Layered Chamfered Walnut Frame
+  const frameAcc = makeMeshAccumulator();
+  const INNER_DECK_R = 4.115;
+  const DECK_Y = 0.104;
+
+  const innerLipStations: ReadonlyArray<readonly [number, number]> = [
+    [4.084, 0.074],
+    [4.098, 0.101],
+    [INNER_DECK_R, DECK_Y],
+  ];
+  let fV = 0;
+  for (let s = 0; s < innerLipStations.length - 1; s++) {
+    const [r0, y0] = innerLipStations[s];
+    const [r1, y1] = innerLipStations[s + 1];
+    const ring0 = squareRing(r0);
+    const ring1 = squareRing(r1);
+    const nextV = fV + Math.hypot(r1 - r0, y1 - y0) * 0.35;
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      frameAcc.pushQuadWithGrain(
+        [ring0[i][0], y0, ring0[i][1]],
+        [ring0[j][0], y0, ring0[j][1]],
+        [ring1[j][0], y1, ring1[j][1]],
+        [ring1[i][0], y1, ring1[i][1]],
+        fV,
+        nextV
+      );
+    }
+    fV = nextV;
+  }
+
+  // Top flat walnut deck bridging inner square (±4.115) -> outer chamfered octagon
+  const innerDeck = squareRing(INNER_DECK_R);
+  const outerDeck = octagonRing(0);
+  const deckNextV = fV + 0.16;
+  for (let side = 0; side < 4; side++) {
+    const i0 = innerDeck[side];
+    const i1 = innerDeck[(side + 1) % 4];
+    const o0 = outerDeck[side * 2];
+    const o1 = outerDeck[side * 2 + 1];
+    frameAcc.pushQuadWithGrain(
+      [i0[0], DECK_Y, i0[1]],
+      [i1[0], DECK_Y, i1[1]],
+      [o1[0], DECK_Y, o1[1]],
+      [o0[0], DECK_Y, o0[1]],
+      fV,
+      deckNextV
+    );
+    const cNext = outerDeck[(side * 2 + 2) % 8];
+    const tx = cNext[0] - o1[0];
+    const tz = cNext[1] - o1[1];
+    const clen = Math.hypot(tx, tz) || 1;
+    const ux = tx / clen;
+    const uz = tz / clen;
+    const triProjU = (pt: RingPt) => (pt[0] * ux + pt[1] * uz) * 0.24;
+    frameAcc.pushTri(
+      [i1[0], DECK_Y, i1[1]],
+      [o1[0], DECK_Y, o1[1]],
+      [cNext[0], DECK_Y, cNext[1]],
+      [0, 1, 0],
+      [triProjU(i1), fV],
+      [triProjU(o1), deckNextV],
+      [triProjU(cNext), deckNextV]
+    );
+  }
+  fV = deckNextV;
+
+  // Outer stepped beveled profiles around all 8 octagonal sides (including all 4 corner cuts)
+  const outerProfileStations: ReadonlyArray<readonly [number, number]> = [
+    [0.0, DECK_Y],     // Flat upper walnut rim outer edge
+    [0.028, 0.096],    // Upper rim bevel shoulder
+    [0.052, 0.072],    // Upper step drop
+    [0.072, 0.035],    // Mid step inner recess
+    [0.118, 0.029],    // Crisp horizontal step ledge
+    [0.138, 0.012],    // Top crest of wide lower bevel
+    [0.348, -0.145],   // Wide sloped walnut apron
+    [0.372, -0.168],   // Lower skirt shoulder
+    [0.375, -0.252],   // Vertical plinth base bottom (R = 5.035)
+    [-0.45, -0.252],   // Inward underside foot return
+  ];
+  for (let s = 0; s < outerProfileStations.length - 1; s++) {
+    const [t0, y0] = outerProfileStations[s];
+    const [t1, y1] = outerProfileStations[s + 1];
+    const ring0 = octagonRing(t0);
+    const ring1 = octagonRing(t1);
+    const nextV = fV + Math.hypot(t1 - t0, y1 - y0) * 0.34;
+    for (let i = 0; i < 8; i++) {
+      const j = (i + 1) % 8;
+      frameAcc.pushQuadWithGrain(
+        [ring0[i][0], y0, ring0[i][1]],
+        [ring0[j][0], y0, ring0[j][1]],
+        [ring1[j][0], y1, ring1[j][1]],
+        [ring1[i][0], y1, ring1[i][1]],
+        fV,
+        nextV
+      );
+    }
+    fV = nextV;
+  }
+
+  // Seal solid octagonal underside cap at y = -0.252
+  const bottomRing = octagonRing(-0.45);
+  for (let i = 0; i < 8; i++) {
+    const j = (i + 1) % 8;
+    const p0 = bottomRing[i];
+    const p1 = bottomRing[j];
+    frameAcc.pushTri(
+      [0, -0.252, 0],
+      [p1[0], -0.252, p1[1]],
+      [p0[0], -0.252, p0[1]],
+      [0, -1, 0],
+      [0, 0],
+      [p1[0] * 0.24, p1[1] * 0.24],
+      [p0[0] * 0.24, p0[1] * 0.24]
+    );
+  }
+
+  return {
+    frameMergedGeo: frameAcc.buildGeo(),
+    grooveGeo: grooveAcc.buildGeo(),
+  };
+}
+
 // ==================================================================================
-// REFERENCE-TEXTURED CHESSBOARD ASSETS
-// Single 8x8 playing-surface plane mapped from rectified References/chess board.png,
-// framed with warm dark walnut bevels & subtle champagne-gold beading.
+// CHAMFERED OCTAGONAL WALNUT CHESSBOARD ASSETS
+// Pre-baked 8x8 maple/walnut inlaid playing surface paired with a 3D beveled octagonal
+// walnut molding frame featuring 4 symmetrical diagonal corner cuts and wood-grain PBR.
 // ==================================================================================
 const boardAssets =
   typeof document !== 'undefined'
     ? (() => {
         const boardSurfaceGeo = new THREE.PlaneGeometry(8.0, 8.0);
-        const boardUnderSlabGeo = new THREE.BoxGeometry(8.04, 0.12, 8.04);
+        const boardUnderSlabGeo = new THREE.BoxGeometry(8.02, 0.06, 8.02);
         const highlightPlaneGeo = new THREE.PlaneGeometry(0.96, 0.96);
         const legalCircleGeo = new THREE.CircleGeometry(0.16, 18);
         const captureRingGeo = new THREE.RingGeometry(0.32, 0.42, 22);
         const hitGridPlaneGeo = new THREE.PlaneGeometry(8.0, 8.0);
 
-        // Flush-mitered walnut frame & undercarriage surrounding the 8x8 playing area
-        const nsBorder = new THREE.BoxGeometry(9.6, 0.15, 0.72);
-        const ewBorder = new THREE.BoxGeometry(0.72, 0.15, 8.16);
-        const underBase = new THREE.BoxGeometry(9.16, 0.16, 9.16);
-        const underBevel = new THREE.BoxGeometry(8.4, 0.12, 8.4);
-        const frameMergedGeo = mergeTransformedParts([
-          { geo: nsBorder, pos: [0, 0.035, -4.44] },
-          { geo: nsBorder, pos: [0, 0.035, 4.44] },
-          { geo: ewBorder, pos: [-4.44, 0.035, 0] },
-          { geo: ewBorder, pos: [4.44, 0.035, 0] },
-          { geo: underBase, pos: [0, -0.09, 0] },
-          { geo: underBevel, pos: [0, -0.22, 0] },
-        ]);
-        nsBorder.dispose();
-        ewBorder.dispose();
-        underBase.dispose();
-        underBevel.dispose();
-
-        // Inner & outer subtle champagne-gold accent trim
-        const nsInnerGold = new THREE.BoxGeometry(8.16, 0.025, 0.07);
-        const ewInnerGold = new THREE.BoxGeometry(0.07, 0.025, 8.0);
-        const nsOuterGold = new THREE.BoxGeometry(9.68, 0.15, 0.04);
-        const ewOuterGold = new THREE.BoxGeometry(0.04, 0.15, 9.6);
-        const goldMergedGeo = mergeTransformedParts([
-          { geo: nsInnerGold, pos: [0, 0.055, -4.04] },
-          { geo: nsInnerGold, pos: [0, 0.055, 4.04] },
-          { geo: ewInnerGold, pos: [-4.04, 0.055, 0] },
-          { geo: ewInnerGold, pos: [4.04, 0.055, 0] },
-          { geo: nsOuterGold, pos: [0, 0.035, -4.82] },
-          { geo: nsOuterGold, pos: [0, 0.035, 4.82] },
-          { geo: ewOuterGold, pos: [-4.82, 0.035, 0] },
-          { geo: ewOuterGold, pos: [4.82, 0.035, 0] },
-        ]);
-        nsInnerGold.dispose();
-        ewInnerGold.dispose();
-        nsOuterGold.dispose();
-        ewOuterGold.dispose();
+        const { frameMergedGeo, grooveGeo } = buildWalnutChessboardGeometries();
+        const walnutTex = createWalnutWoodTextures();
 
         const fallbackBoardTex = createFallbackBoardTexture();
         const boardSurfaceMat = new THREE.MeshStandardMaterial({
           color: '#ffffff',
           map: cachedRectifiedBoardTexture ?? fallbackBoardTex ?? undefined,
-          roughness: 0.28,
-          metalness: 0.04,
+          roughness: 0.36,
+          metalness: 0.03,
         });
 
-        // Warm walnut frame matching chess board.png
+        // Warm textured walnut satin finish matching chess board.png
         const frameMat = new THREE.MeshStandardMaterial({
-          color: '#462b1b',
-          roughness: 0.38,
-          metalness: 0.06,
+          color: '#d8c5b4',
+          map: walnutTex?.map ?? null,
+          roughnessMap: walnutTex?.roughnessMap ?? null,
+          bumpMap: walnutTex?.bumpMap ?? null,
+          bumpScale: 0.005,
+          roughness: 0.88,
+          metalness: 0.03,
+          envMapIntensity: 0.85,
         });
-        const goldTrimMat = new THREE.MeshStandardMaterial({
-          color: '#b8944f',
-          metalness: 0.85,
-          roughness: 0.24,
+
+        // Crisp dark walnut inlaid V-groove bordering the 8x8 square grid
+        const grooveMat = new THREE.MeshStandardMaterial({
+          color: '#25130a',
+          roughness: 0.62,
+          metalness: 0.02,
         });
 
         const selectedMat = new THREE.MeshBasicMaterial({ color: '#e67e22', transparent: true, opacity: 0.52 });
@@ -322,10 +513,10 @@ const boardAssets =
           captureRingGeo,
           hitGridPlaneGeo,
           frameMergedGeo,
-          goldMergedGeo,
+          grooveGeo,
           boardSurfaceMat,
           frameMat,
-          goldTrimMat,
+          grooveMat,
           selectedMat,
           lastMoveMat,
           hintMat,
@@ -560,7 +751,7 @@ export const ChessBoard3D: React.FC = () => {
       />
       {/* Solid backing slab underneath the textured quad so low camera angles remain opaque */}
       <mesh
-        position={[0, -0.001, 0]}
+        position={[0, 0.025, 0]}
         geometry={boardAssets.boardUnderSlabGeo}
         material={boardAssets.frameMat}
         castShadow={shadowsEnabled}
@@ -699,7 +890,7 @@ export const ChessBoard3D: React.FC = () => {
         />
       ))}
 
-      {/* ==================== WALNUT BOARD FRAME & GOLD BEADING ==================== */}
+      {/* ==================== CHAMFERED WALNUT FRAME & INNER INLAID GROOVE ==================== */}
       <mesh
         geometry={boardAssets.frameMergedGeo}
         material={boardAssets.frameMat}
@@ -708,9 +899,9 @@ export const ChessBoard3D: React.FC = () => {
         raycast={NO_RAYCAST}
       />
       <mesh
-        geometry={boardAssets.goldMergedGeo}
-        material={boardAssets.goldTrimMat}
-        castShadow={shadowsEnabled}
+        geometry={boardAssets.grooveGeo}
+        material={boardAssets.grooveMat}
+        receiveShadow={shadowsEnabled}
         raycast={NO_RAYCAST}
       />
 
