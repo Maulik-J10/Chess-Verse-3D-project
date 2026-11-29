@@ -66,6 +66,45 @@ function normalizeServerUrl(raw: string): string | null {
   return cleaned;
 }
 
+interface SocketEndpointSpec {
+  targetUrl: string;
+  httpBase: string;
+  socketPath: string;
+  healthPath: string;
+  usesVercelEndpoint: boolean;
+}
+
+function getSocketEndpointSpec(serverUrl: string): SocketEndpointSpec {
+  const httpNormalized = serverUrl
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/+$/, '');
+  const parsedUrl = (() => {
+    try {
+      return new URL(httpNormalized);
+    } catch {
+      return null;
+    }
+  })();
+  const isLocalTarget = isLoopbackUrl(serverUrl);
+  const hasServerlessPath = Boolean(parsedUrl && parsedUrl.pathname.startsWith('/api/socket-io'));
+  const isVercelHost = Boolean(parsedUrl && /\.vercel\.app$/i.test(parsedUrl.hostname));
+  const isSameOriginRemote =
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    Boolean(parsedUrl && parsedUrl.origin === window.location.origin);
+  const usesVercelEndpoint = !isLocalTarget && (hasServerlessPath || isVercelHost || isSameOriginRemote);
+  const httpBase = usesVercelEndpoint && parsedUrl ? parsedUrl.origin : httpNormalized;
+
+  return {
+    targetUrl: usesVercelEndpoint && parsedUrl ? parsedUrl.origin : serverUrl,
+    httpBase,
+    socketPath: usesVercelEndpoint ? '/api/socket-io' : '/socket.io/',
+    healthPath: usesVercelEndpoint ? '/api/health' : '/health',
+    usesVercelEndpoint,
+  };
+}
+
 function resolveServerConfig(): ResolvedServerConfig {
   const runtimeOverride =
     typeof window !== 'undefined'
@@ -88,20 +127,36 @@ function resolveServerConfig(): ResolvedServerConfig {
           url: null,
           shouldProbeSameOriginHealth: false,
           configError:
-            'Multiplayer backend URL in this production build points to localhost:4000. Deploy the backend server (Render/Railway/Fly) and set VITE_SOCKET_URL in Vercel to that https:// backend URL.',
+            'Multiplayer backend URL in this production build points to localhost:4000. Configure VITE_SOCKET_URL to the deployed HTTPS WebSocket backend endpoint.',
         };
       }
       if (candidate) {
-        if (candidate.startsWith('http://') && !isLocalHostname(new URL(candidate).hostname)) {
+        const parsedCandidateHost = (() => {
+          try {
+            return new URL(
+              candidate.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://')
+            ).hostname;
+          } catch {
+            return '';
+          }
+        })();
+        if (candidate.startsWith('http://') && !isLocalHostname(parsedCandidateHost)) {
           return {
             url: candidate.replace(/^http:\/\//i, 'https://'),
             shouldProbeSameOriginHealth: false,
             configError: null,
           };
         }
+        if (candidate.startsWith('ws://') && !isLocalHostname(parsedCandidateHost)) {
+          return {
+            url: candidate.replace(/^ws:\/\//i, 'https://'),
+            shouldProbeSameOriginHealth: false,
+            configError: null,
+          };
+        }
         return { url: candidate, shouldProbeSameOriginHealth: false, configError: null };
       }
-      // No VITE_SOCKET_URL set on HTTPS: only connect same-origin if /health proves a backend is actually running there
+      // No VITE_SOCKET_URL set on HTTPS: probe same-origin /api/health (Vercel) or /health
       return { url: origin, shouldProbeSameOriginHealth: true, configError: null };
     }
 
@@ -167,10 +222,18 @@ class SocketClient {
     }
 
     try {
-      const httpBase = this.serverUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+      const spec = getSocketEndpointSpec(this.serverUrl);
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(`${httpBase}/health`, { signal: controller.signal });
+      let res = await fetch(`${spec.httpBase}${spec.healthPath}`, {
+        signal: controller.signal,
+      });
+      if (
+        spec.usesVercelEndpoint &&
+        (!res.ok || !(res.headers.get('content-type') || '').includes('application/json'))
+      ) {
+        res = await fetch(`${spec.httpBase}/health`, { signal: controller.signal });
+      }
       window.clearTimeout(timeout);
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -184,7 +247,7 @@ class SocketClient {
       return {
         ok: false,
         error:
-          'No persistent Socket.IO backend is running on this static Vercel domain. Deploy backend/ to a Node WebSocket host (Render/Railway/Fly) and set VITE_SOCKET_URL in Vercel.',
+          'Multiplayer API backend on this deployment is not responding. Ensure Vercel /api/health and /api/socket-io are deployed and Redis env vars are configured.',
       };
     } catch {
       return {
@@ -232,8 +295,8 @@ class SocketClient {
     const cfg = resolveServerConfig();
     if (cfg.configError || !cfg.url || typeof fetch === 'undefined') return;
     if (cfg.shouldProbeSameOriginHealth || isLoopbackUrl(cfg.url)) return;
-    const httpBase = cfg.url.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
-    fetch(`${httpBase}/health`, { mode: 'cors' }).catch(() => {});
+    const spec = getSocketEndpointSpec(cfg.url);
+    fetch(`${spec.httpBase}${spec.healthPath}`, { mode: 'cors' }).catch(() => {});
   }
 
   public connect(url?: string): Socket | null {
@@ -258,15 +321,18 @@ class SocketClient {
 
     if (!this.socket) {
       this.connectionStatus = 'connecting';
-      this.socket = io(this.serverUrl, {
-        path: '/socket.io/',
+      const spec = getSocketEndpointSpec(this.serverUrl);
+
+      this.socket = io(spec.targetUrl, {
+        path: spec.socketPath,
+        addTrailingSlash: !spec.usesVercelEndpoint,
         reconnection: true,
-        reconnectionAttempts: 5,
+        reconnectionAttempts: spec.usesVercelEndpoint ? 25 : 5,
         reconnectionDelay: 1000,
         reconnectionDelayMax: 5000,
         timeout: connectTimeoutMs,
-        transports: ['polling', 'websocket'],
-        upgrade: true,
+        transports: spec.usesVercelEndpoint ? ['websocket'] : ['polling', 'websocket'],
+        upgrade: !spec.usesVercelEndpoint,
       });
       this.socket.on('connect', () => {
         this.connectionStatus = 'connected';

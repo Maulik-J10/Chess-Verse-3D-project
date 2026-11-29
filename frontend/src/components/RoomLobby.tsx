@@ -82,12 +82,26 @@ export const RoomLobby: React.FC = () => {
           const s = socketClient.getSocket();
           if (s) {
             let started = false;
+            const onWaitingReconnect = () => {
+              if (started) {
+                s.off('connect', onWaitingReconnect);
+                return;
+              }
+              socketClient.reconnectRoom((reRes) => {
+                if (started) return;
+                if (reRes?.success && reRes.room && reRes.room.status === 'active') {
+                  beginWhenReady(reRes.room);
+                }
+              });
+            };
             const beginWhenReady = (latestRoom: RoomData) => {
               if (started) return;
               started = true;
+              s.off('connect', onWaitingReconnect);
               cleanupWaitingListener();
               startMultiplayerGame(latestRoom, player.color, selectedTimeControl, true);
             };
+            s.on('connect', onWaitingReconnect);
             const onOpponentConnected = (payload: any) => {
               beginWhenReady(payload?.room || room);
             };

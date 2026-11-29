@@ -1001,6 +1001,11 @@ export const useGameStore = create<GameState>((set, get) => {
           soundManager.playTick();
         }
         if (nextTime === 0) {
+          if (state.gameMode === 'friend' && state.multiplayer.roomCode) {
+            socketClient.getSocket()?.emit('game:check-timeout', {
+              roomCode: state.multiplayer.roomCode,
+            });
+          }
           const blackCanMate = canWinnerDeliverMateOnTimeout(state.fen, 'b');
           if (blackCanMate) soundManager.playDefeat();
           else soundManager.playDraw();
@@ -1032,6 +1037,11 @@ export const useGameStore = create<GameState>((set, get) => {
           soundManager.playTick();
         }
         if (nextTime === 0) {
+          if (state.gameMode === 'friend' && state.multiplayer.roomCode) {
+            socketClient.getSocket()?.emit('game:check-timeout', {
+              roomCode: state.multiplayer.roomCode,
+            });
+          }
           const whiteCanMate = canWinnerDeliverMateOnTimeout(state.fen, 'w');
           if (whiteCanMate) soundManager.playDefeat();
           else soundManager.playDraw();
