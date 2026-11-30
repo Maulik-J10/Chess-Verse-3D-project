@@ -98,8 +98,8 @@ export const ChessPiece3D: React.FC<ChessPiece3DProps> = React.memo(
     // Freeze initial JSX position so R3F updates don't snap position before useFrame damps moves
     const initialPosition = useMemo<[number, number, number]>(() => [targetX, BASE_REST_Y, targetZ], []);
 
-    // Angle Knights ~55 deg forward-sideways toward opponent so BOTH b/g Knights show a rich 3/4 profile
-    const pieceYaw = type === 'n' ? (color === 'w' ? Math.PI + 0.96 : 0.96) : 0;
+    // Orient all pieces toward the opponent side: White faces -Z (PI), Black faces +Z (0)
+    const pieceYaw = color === 'w' ? Math.PI : 0;
 
     const sharedWoodMat = bundle ? getMaterialForPieceColor(bundle, color) : null;
 

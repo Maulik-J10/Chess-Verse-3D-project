@@ -95,14 +95,14 @@ function generateWoodTextureBundle(
     const frac = poreHash - Math.floor(poreHash);
     const pore = frac < (isWhite ? 0.025 : 0.042) ? 1.0 : 0.0;
 
-    // Gentle natural tonal band range: subtle airy maple vs rich warm figured walnut
+    // Gentle natural tonal band range: subtle airy maple vs refined smooth dark walnut
     const tone = Math.max(
       0,
       Math.min(
         1,
         isWhite
           ? softCathedral * 0.34 + nLow * 0.26 + fiber * 0.34 + 0.08 - pore * 0.16
-          : softCathedral * 0.48 + nLow * 0.22 + fiber * 0.26 + 0.06 - pore * 0.22
+          : softCathedral * 0.24 + nLow * 0.22 + fiber * 0.24 + 0.24 - pore * 0.08
       )
     );
     const relief = Math.max(0, Math.min(1, fiber * 0.65 + softCathedral * 0.35 - pore * 0.55));
@@ -133,10 +133,10 @@ function generateWoodTextureBundle(
         g = Math.round(152 + tone * 61);
         b = Math.round(93 + tone * 72);
       } else {
-        // Rich dark figured walnut / rosewood matching black reference (#3a1b0b..#6d3c1e..#88522d)
-        r = Math.round(54 + tone * 86);
-        g = Math.round(25 + tone * 58);
-        b = Math.round(12 + tone * 35);
+        // Refined warm dark-brown walnut with subtle grain (no harsh black striping)
+        r = Math.round(76 + tone * 48);
+        g = Math.round(40 + tone * 32);
+        b = Math.round(19 + tone * 20);
       }
 
       const idx = (y * diffRes + x) * 4;
@@ -361,11 +361,11 @@ function buildTierBundle(quality: GraphicsQuality): TierPieceBundle {
       map: bTex.map,
       roughnessMap: bTex.roughnessMap,
       normalMap: bTex.normalMap,
-      normalScale: new THREE.Vector2(0.26, 0.26),
+      normalScale: new THREE.Vector2(0.18, 0.18),
       vertexColors: true,
-      roughness: 0.80,
+      roughness: 0.84,
       metalness: 0.02,
-      envMapIntensity: 0.90,
+      envMapIntensity: 0.84,
     });
   } else {
     const diffRes = isTouchMobile ? 512 : 1024;
@@ -397,14 +397,14 @@ function buildTierBundle(quality: GraphicsQuality): TierPieceBundle {
       map: bTex.map,
       roughnessMap: bTex.roughnessMap,
       normalMap: bTex.normalMap,
-      normalScale: new THREE.Vector2(0.28, 0.28),
+      normalScale: new THREE.Vector2(0.20, 0.20),
       vertexColors: true,
-      roughness: 0.82,
+      roughness: 0.85,
       metalness: 0.02,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.34,
-      reflectivity: 0.44,
-      envMapIntensity: 0.94,
+      clearcoat: 0.14,
+      clearcoatRoughness: 0.44,
+      reflectivity: 0.34,
+      envMapIntensity: 0.84,
     });
   }
 

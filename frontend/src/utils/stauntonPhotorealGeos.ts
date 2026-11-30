@@ -387,7 +387,7 @@ function buildPhotorealBishopGeo(
   const rUv = nonIdxMitre.getAttribute('uv');
 
   const pivotY = 1.335;
-  const cleftYaw = 0.56;
+  const cleftYaw = 0;
   const cleftTilt = 0.92;
   const cosYaw = Math.cos(-cleftYaw);
   const sinYaw = Math.sin(-cleftYaw);

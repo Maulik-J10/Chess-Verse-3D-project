@@ -460,72 +460,73 @@ function buildWalnutChessboardGeometries(): {
 const boardAssets =
   typeof document !== 'undefined'
     ? (() => {
-        const boardSurfaceGeo = new THREE.PlaneGeometry(8.0, 8.0);
-        const boardUnderSlabGeo = new THREE.BoxGeometry(8.02, 0.06, 8.02);
-        const highlightPlaneGeo = new THREE.PlaneGeometry(0.96, 0.96);
-        const legalCircleGeo = new THREE.CircleGeometry(0.16, 18);
-        const captureRingGeo = new THREE.RingGeometry(0.32, 0.42, 22);
-        const hitGridPlaneGeo = new THREE.PlaneGeometry(8.0, 8.0);
+      const boardSurfaceGeo = new THREE.PlaneGeometry(8.0, 8.0);
+      const boardUnderSlabGeo = new THREE.BoxGeometry(8.02, 0.06, 8.02);
+      const highlightPlaneGeo = new THREE.PlaneGeometry(0.96, 0.96);
+      const legalCircleGeo = new THREE.CircleGeometry(0.16, 18);
+      const captureRingGeo = new THREE.RingGeometry(0.32, 0.42, 22);
+      const hitGridPlaneGeo = new THREE.PlaneGeometry(8.0, 8.0);
 
-        const { frameMergedGeo, grooveGeo } = buildWalnutChessboardGeometries();
-        const walnutTex = createWalnutWoodTextures();
+      const { frameMergedGeo, grooveGeo } = buildWalnutChessboardGeometries();
+      const walnutTex = createWalnutWoodTextures();
 
-        const fallbackBoardTex = createFallbackBoardTexture();
-        const boardSurfaceMat = new THREE.MeshStandardMaterial({
-          color: '#ffffff',
-          map: cachedRectifiedBoardTexture ?? fallbackBoardTex ?? undefined,
-          roughness: 0.36,
-          metalness: 0.03,
-        });
+      const fallbackBoardTex = createFallbackBoardTexture();
+      const boardSurfaceMat = new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        map: cachedRectifiedBoardTexture ?? fallbackBoardTex ?? undefined,
+        roughness: 0.78,
+        metalness: 0.0,
+        envMapIntensity: 0.35,
+      });
 
-        // Warm textured walnut satin finish matching chess board.png
-        const frameMat = new THREE.MeshStandardMaterial({
-          color: '#d8c5b4',
-          map: walnutTex?.map ?? null,
-          roughnessMap: walnutTex?.roughnessMap ?? null,
-          bumpMap: walnutTex?.bumpMap ?? null,
-          bumpScale: 0.005,
-          roughness: 0.88,
-          metalness: 0.03,
-          envMapIntensity: 0.85,
-        });
+      // Warm textured walnut satin finish matching chess board.png
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: '#d8c5b4',
+        map: walnutTex?.map ?? null,
+        roughnessMap: walnutTex?.roughnessMap ?? null,
+        bumpMap: walnutTex?.bumpMap ?? null,
+        bumpScale: 0.005,
+        roughness: 0.88,
+        metalness: 0.03,
+        envMapIntensity: 0.85,
+      });
 
-        // Crisp dark walnut inlaid V-groove bordering the 8x8 square grid
-        const grooveMat = new THREE.MeshStandardMaterial({
-          color: '#25130a',
-          roughness: 0.62,
-          metalness: 0.02,
-        });
+      // Crisp dark walnut inlaid V-groove bordering the 8x8 square grid
+      const grooveMat = new THREE.MeshStandardMaterial({
+        color: '#25130a',
+        roughness: 0.62,
+        metalness: 0.02,
+      });
 
-        const selectedMat = new THREE.MeshBasicMaterial({ color: '#e67e22', transparent: true, opacity: 0.52 });
-        const lastMoveMat = new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.52 });
-        const hintMat = new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.56 });
-        const checkMat = new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.78 });
-        const legalDotMat = new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.88 });
-        const captureRingMat = new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.9 });
-        const hitPlaneMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+      const selectedMat = new THREE.MeshBasicMaterial({ color: '#e67e22', transparent: true, opacity: 0.52 });
+      const lastMoveMat = new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.52 });
+      const hintMat = new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.56 });
+      const checkMat = new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.78 });
+      const legalDotMat = new THREE.MeshBasicMaterial({ color: '#10b981', transparent: true, opacity: 0.88 });
+      const captureRingMat = new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.9 });
+      const hitPlaneMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
 
-        return {
-          boardSurfaceGeo,
-          boardUnderSlabGeo,
-          highlightPlaneGeo,
-          legalCircleGeo,
-          captureRingGeo,
-          hitGridPlaneGeo,
-          frameMergedGeo,
-          grooveGeo,
-          boardSurfaceMat,
-          frameMat,
-          grooveMat,
-          selectedMat,
-          lastMoveMat,
-          hintMat,
-          checkMat,
-          legalDotMat,
-          captureRingMat,
-          hitPlaneMat,
-        };
-      })()
+      return {
+        boardSurfaceGeo,
+        boardUnderSlabGeo,
+        highlightPlaneGeo,
+        legalCircleGeo,
+        captureRingGeo,
+        hitGridPlaneGeo,
+        frameMergedGeo,
+        grooveGeo,
+        boardSurfaceMat,
+        frameMat,
+        grooveMat,
+        selectedMat,
+        lastMoveMat,
+        hintMat,
+        checkMat,
+        legalDotMat,
+        captureRingMat,
+        hitPlaneMat,
+      };
+    })()
     : null;
 
 const _localPoint = new THREE.Vector3();
@@ -667,12 +668,12 @@ export const ChessBoard3D: React.FC = () => {
       const epCaptured =
         !directCaptured && moverNow?.type === 'p' && lastMove.from[0] !== lastMove.to[0]
           ? prev.find(
-              (p) =>
-                p.square === epSquare &&
-                p.color !== moverNow.color &&
-                p.type === 'p' &&
-                !pieces.some((cur) => cur.square === epSquare)
-            )
+            (p) =>
+              p.square === epSquare &&
+              p.color !== moverNow.color &&
+              p.type === 'p' &&
+              !pieces.some((cur) => cur.square === epSquare)
+          )
           : undefined;
 
       const captured = directCaptured ?? epCaptured;
@@ -803,24 +804,24 @@ export const ChessBoard3D: React.FC = () => {
           isMobile || !showLegalMoves || legalMarkers.length === 0
             ? undefined
             : (e) => {
-                const sq = resolveSquareFromHit(e);
-                const isLegal = sq ? legalMarkers.some((m) => m.square === sq) : false;
-                const next = isLegal ? 'pointer' : 'auto';
-                if (lastCursorRef.current !== next) {
-                  lastCursorRef.current = next;
-                  document.body.style.cursor = next;
-                }
+              const sq = resolveSquareFromHit(e);
+              const isLegal = sq ? legalMarkers.some((m) => m.square === sq) : false;
+              const next = isLegal ? 'pointer' : 'auto';
+              if (lastCursorRef.current !== next) {
+                lastCursorRef.current = next;
+                document.body.style.cursor = next;
               }
+            }
         }
         onPointerOut={
           isMobile
             ? undefined
             : () => {
-                if (lastCursorRef.current !== 'auto') {
-                  lastCursorRef.current = 'auto';
-                  document.body.style.cursor = 'auto';
-                }
+              if (lastCursorRef.current !== 'auto') {
+                lastCursorRef.current = 'auto';
+                document.body.style.cursor = 'auto';
               }
+            }
         }
       />
 
